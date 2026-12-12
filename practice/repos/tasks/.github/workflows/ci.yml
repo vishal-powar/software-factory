@@ -1,0 +1,23 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:17-alpine
+        env: { POSTGRES_USER: app, POSTGRES_PASSWORD: app, POSTGRES_DB: tasks }
+        ports: ["5433:5432"]
+        options: --health-cmd "pg_isready -U app -d tasks" --health-interval 2s --health-retries 30
+    env:
+      DATABASE_URL: postgres://app:app@localhost:5433/tasks
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:reset
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build

@@ -135,6 +135,7 @@ def prepare(source: str, ws: Path, run_id: str, target_branch: str = "") -> dict
             _run(["git", "init", "-q", "-b", "main"], ws)
             _git_commit(ws, "chore: import existing code")
             how = "copied (the folder had no git history)"
+    _run(["git", "config", "core.autocrlf", "input"], ws)       # Windows: commit LF, compare without CR noise
     excl = ws / ".git" / "info" / "exclude"                      # keep our files out of THEIR .gitignore
     excl.parent.mkdir(parents=True, exist_ok=True)
     with open(excl, "a", encoding="utf-8") as f:

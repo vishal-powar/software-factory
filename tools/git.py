@@ -35,7 +35,7 @@ def _git(ws: Path, *args: str, check: bool = True) -> str:
     name, email = identity()
     net = args[0] in ("clone", "push", "fetch", "pull", "ls-remote") if args else False
     p = subprocess.run(["git", "-c", f"user.name={name}", "-c", f"user.email={email}",
-                        "-c", "core.autocrlf=false", *(auth_args() if net else []), *args],
+                        "-c", "core.autocrlf=input", *(auth_args() if net else []), *args],
                        cwd=ws, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
                        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
     if check and p.returncode != 0:

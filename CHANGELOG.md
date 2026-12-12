@@ -40,6 +40,26 @@ Each part has a handbook page in docs/handbook/.
 
 
 
+
+## 0.25.0 - contest rules: push to main, the stack, a second check, the trail
+
+- **Delivery to main** (`delivery.target_branch: main` or start option `branch=main`): the factory works on main
+  itself and pushes after every green task and at the end; a rejected push is fetched, rebased and retried. Private
+  repos: `GITHUB_TOKEN` in `.env` is sent as an HTTP header for github.com, never written into a URL or a log.
+  The factory commits with its own git name (`GIT_AUTHOR_NAME` / `GIT_AUTHOR_EMAIL`, default "Software Factory").
+- **Stack**: pnpm workspaces (`apps/api`, `apps/web`; lockfile looked up at the root); a `typecheck` script runs
+  before the build; Vitest 4 results read per test (checked on Fastify 5 + React 19 + Vite 7 + Vitest 4 with pnpm 10).
+  **Database** (`core/database.py`): `.env` from `.env.example`, `docker compose up -d`, wait for the database, the
+  repo's own migrate/seed scripts before the baseline; reset before the final check.
+- **Sunset UI**: the package's `agents/llms.txt` goes to every frontend task as a read-only file.
+- **Second check**: the AI reviewer (review chain, a different model from the builder's) is now `blocking` for
+  blocker findings, before every commit and so every push. **Fresh-clone check** at the end (`core/fresh_check.py`):
+  clone the final commit into an empty folder, install, reset the database, build, test; reported in FACTORY.md.
+- **Trail** (`core/trail.py`): every prompt and reply saved (runs/<id>/prompts/, masked); `factory-logs/` (events,
+  prompts, documents, metrics) and a generated `FACTORY.md` (how it works, how it tested itself, decisions and why,
+  where it got stuck and what a person did, models and cost) plus a README section, committed before every push.
+- Add-on hook: `core/floor_reporter.py` and `core/issues.py` are started with the run if present (built separately).
+
 ## 0.25.0 - PDF input for problem statements and change requests
 - A typed PDF is accepted wherever instructions come in: `run --spec problem.pdf`, `change <id> --file cr.pdf`, a
   `.pdf` dropped in `change-requests/`, and an **Attach PDF** button in the Start and Change request windows (its text

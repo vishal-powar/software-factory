@@ -285,5 +285,8 @@ def test_sunset_ui_detected_by_package_name(tmp_path):
         (docs / f"{n}.md").write_text(n)
     got = repo.sunset_docs(tmp_path, "Add a delete button that opens a dialog", pr["ui_kit_pkg"])
     assert [g.rsplit("/", 1)[-1][:-3] for g in got] == ["Button", "Dialog", "Page", "Grid"]
+    (docs.parent / "llms.txt").write_text("rules")
+    got = repo.sunset_docs(tmp_path, "Add a delete button", pr["ui_kit_pkg"])
+    assert got[0].endswith("agents/llms.txt") and len(got) == 5
     from core import ui_polish
     assert not ui_polish.needs_base_styles(tmp_path, {"react", "@example/sunset-ui"})[0]   # their look wins

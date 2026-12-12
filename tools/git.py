@@ -14,11 +14,28 @@ from core.settings import env
 AUTHOR = ["-c", "user.name={}", "-c", "user.email={}"]
 
 
+def auth_args() -> list[str]:
+    """GITHUB_TOKEN (or GH_TOKEN) in .env -> an HTTP header for github.com, so a private repo can be cloned and
+    pushed without the token ever being written into a remote URL, .git/config or a log."""
+    import base64
+    tok = env("GITHUB_TOKEN") or env("GH_TOKEN")
+    if not tok:
+        return []
+    b64 = base64.b64encode(f"x-access-token:{tok}".encode()).decode()
+    return ["-c", f"http.https://github.com/.extraheader=AUTHORIZATION: basic {b64}"]
+
+
+def identity() -> tuple[str, str]:
+    """The factory's own git name (rule: only the factory commits, with its own name)."""
+    return (env("GIT_AUTHOR_NAME") or "Software Factory",
+            env("GIT_AUTHOR_EMAIL") or "software-factory@users.noreply.github.com")
+
+
 def _git(ws: Path, *args: str, check: bool = True) -> str:
-    name = env("GIT_AUTHOR_NAME") or "Software Factory"
-    email = env("GIT_AUTHOR_EMAIL") or "factory@users.noreply.github.com"
+    name, email = identity()
+    net = args[0] in ("clone", "push", "fetch", "pull", "ls-remote") if args else False
     p = subprocess.run(["git", "-c", f"user.name={name}", "-c", f"user.email={email}",
-                        "-c", "core.autocrlf=false", *args],
+                        "-c", "core.autocrlf=false", *(auth_args() if net else []), *args],
                        cwd=ws, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
                        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
     if check and p.returncode != 0:
@@ -59,6 +76,27 @@ def diff(ws: Path, since: str | None = None, limit: int = 12000) -> str:
 def changed_files(ws: Path, since: str) -> list[str]:
     _git(ws, "add", "-A")
     return [l for l in _git(ws, "diff", "--cached", "--name-only", since).splitlines() if l]
+
+
+def push_to(ws: Path, branch: str, tries: int = 3) -> tuple[bool, str]:
+    """Push HEAD to origin/<branch>. Rejected (someone else pushed, e.g. a new issue's commit elsewhere)? Fetch,
+    rebase our commits on top, push again. A rebase conflict is aborted (nothing is lost locally) and reported."""
+    last = ""
+    for _ in range(tries):
+        try:
+            _git(ws, "push", "origin", f"HEAD:refs/heads/{branch}")
+            return True, ""
+        except RuntimeError as e:
+            last = str(e)
+            if "rejected" not in last and "fetch first" not in last and "non-fast-forward" not in last:
+                return False, last
+        try:
+            _git(ws, "fetch", "-q", "origin", branch)
+            _git(ws, "rebase", "-q", f"origin/{branch}")
+        except RuntimeError as e:
+            _git(ws, "rebase", "--abort", check=False)
+            return False, f"push rejected and rebase failed: {e}"[:500]
+    return False, last
 
 
 def log(ws: Path, n: int = 50) -> list[str]:

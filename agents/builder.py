@@ -163,6 +163,9 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
             out, code = "Aider timed out after 600s", -1
         sent, recv = _tokens(out)
         guards.record(entry, sent + recv)
+        from core.trail import save_prompt
+        save_prompt(log, "builder", task.get("id") if isinstance(task, dict) else getattr(task, "id", None),
+                    entry, "Aider instruction:\n\n" + msg + "\n\nFiles: " + " ".join(files), out[-20000:])
         from llm.gateway import key_id
         log.emit("llm_call", phase="build", task=task["id"], role="builder", chain=spec["model_chain"],
                  model=entry, key_id=key_id(entry), prompt_tokens=sent, completion_tokens=recv,

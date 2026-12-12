@@ -190,11 +190,27 @@ class Supervisor:
     def run(self) -> str:
         stop = threading.Event()
         threading.Thread(target=self._heartbeat, args=(stop,), daemon=True).start()
+        self._start_addons(stop)
         try:
             return self._run()
         finally:
             stop.set()
             (self.rd / "heartbeat").unlink(missing_ok=True)
+
+    def _start_addons(self, stop: threading.Event) -> None:
+        """Optional add-ons in their own modules (built separately): the Factory Floor reporter and the GitHub
+        issues poller. Each is started if present and never allowed to break the run."""
+        for mod, args in (("core.floor_reporter", (self.rd,)), ("core.issues", (self.rd, self.state.extra.get("repo")))):
+            try:
+                import importlib
+                m = importlib.import_module(mod)
+                if hasattr(m, "start"):
+                    m.start(*args, stop=stop)
+                    self.log.emit("notice", phase="intake", what=f"{mod.split('.')[-1]} started")
+            except ModuleNotFoundError:
+                pass
+            except Exception as e:                   # noqa: BLE001
+                self.log.emit("notice", phase="intake", what=f"{mod} did not start: {e}"[:300])
 
     def _run(self) -> str:
         resumed = bool(self.state.phases_done)
@@ -279,7 +295,7 @@ class Supervisor:
         # existing codebase: clone it on a new branch and work out how to install, test and run it (no tokens)
         from core import repo
         ws = path_setting("workspaces") / self.run_id
-        facts = repo.prepare(self.state.extra["repo"], ws, self.run_id)
+        facts = repo.prepare(self.state.extra["repo"], ws, self.run_id, target_branch=self.target_branch())
         parts = repo.detect(ws)
         self.state.extra.update(workspace=str(ws), detected=parts, branch=facts.get("branch"), base_sha=facts.get("base"),
                                 parts={p["role"]: "existing" for p in parts},
@@ -293,11 +309,45 @@ class Supervisor:
         self.doc("repo.md", repo.summary(ws, parts, facts), "intake")
         self._check_push(ws)
 
-    def _check_push(self, ws: Path) -> None:
-        """push=yes: find out NOW (while someone is still watching) whether pushing works, not at the very end."""
+    def target_branch(self) -> str:
+        """delivery.target_branch (e.g. main), or the start option branch=...; "" = a new factory/<run> branch."""
         opts = json.loads((self.rd / "options.json").read_text(encoding="utf-8")) \
             if (self.rd / "options.json").exists() else {}
-        if str(opts.get("push", "")).lower() not in ("yes", "true", "1"):
+        return str(opts.get("branch") or (config("factory").get("delivery") or {}).get("target_branch") or "").strip()
+
+    def push_enabled(self) -> bool:
+        opts = json.loads((self.rd / "options.json").read_text(encoding="utf-8")) \
+            if (self.rd / "options.json").exists() else {}
+        return bool(self.target_branch()) or str(opts.get("push", "")).lower() in ("yes", "true", "1")
+
+    def push_progress(self, why: str) -> None:
+        """With a target branch (main): push after every green task, so main always holds the latest good work
+        (the freeze can come at any time). Never raises: a failed push is logged and retried at the next one."""
+        if not (self.existing_repo and self.target_branch() and self.push_enabled()
+                and (config("factory").get("delivery") or {}).get("push_each_task", True)):
+            return
+        from tools import git
+        ws = Path(self.state.extra.get("workspace", ""))
+        if not (ws / ".git").exists():
+            return
+        try:
+            self.before_push(ws)
+            ok, err = git.push_to(ws, self.target_branch())
+        except Exception as e:                      # noqa: BLE001 - pushing must never stop the run
+            ok, err = False, str(e)
+        self.log.emit("push", phase="build", branch=self.target_branch(), ok=ok, why=why, output=err[-300:])
+
+    def before_push(self, ws: Path) -> None:
+        """Hook: things to commit with every push (the trail: factory-logs/, FACTORY.md). See core/trail.py."""
+        try:
+            from core import trail
+            trail.commit(self, ws)
+        except ImportError:
+            pass
+
+    def _check_push(self, ws: Path) -> None:
+        """push=yes: find out NOW (while someone is still watching) whether pushing works, not at the very end."""
+        if not self.push_enabled():
             return
         from tools import git
         try:
@@ -484,7 +534,18 @@ class Supervisor:
         lines += ["", "## Documents", "", "- requirements.md, design.md, plan.md (in runs/<id>/docs/)"]
         if bp and bp.assumptions:
             lines += ["", "## Assumptions", ""] + [f"- {a}" for a in bp.assumptions]
+        if self.existing_repo and ws and (config("factory").get("quality") or {}).get("fresh_clone_check", True):
+            from core import fresh_check
+            fc = fresh_check.run(self, Path(ws))
+            lines += ["", "## Fresh-clone check", "",
+                      f"Cloned the final commit into an empty folder and ran install, database reset, build and tests: "
+                      f"{'all OK' if fc.get('ok') else 'NOT all OK'}.", ""] + \
+                [f"- {k}: {v}" for k, v in (fc.get("parts") or {}).items()] + \
+                ([f"- error: {fc['error']}"] if fc.get("error") else [])
+            self.state.extra["fresh_check"] = fc
         if self.existing_repo and ws:
+            self.state.extra["summary_lines"] = len(lines)
+            self.before_push(Path(ws))               # the trail (factory-logs/, FACTORY.md) is committed, pushed or not
             lines += self._push(Path(ws))
         self.doc("SUMMARY.md", "\n".join(lines) + "\n", "deliver")
 
@@ -492,16 +553,14 @@ class Supervisor:
         """Existing repo: the work is on branch factory/<run>. With the run option push=yes it is pushed to the
         repo it came from (your fork on GitHub, or your local folder). Off by default: pushing is your call."""
         branch = self.state.extra.get("branch")
-        opts = json.loads((self.rd / "options.json").read_text(encoding="utf-8")) \
-            if (self.rd / "options.json").exists() else {}
         out = ["", "## Branch", "", f"All changes are on branch `{branch}` in `{ws}`."]
-        if str(opts.get("push", "")).lower() not in ("yes", "true", "1"):
+        if not self.push_enabled():
             return out + ["Not pushed (start option push=yes pushes it to the source repo)."]
         from tools import git
         try:
-            git._git(ws, "push", "-u", "origin", branch)
-            ok, res = True, ""
-        except RuntimeError as e:
+            self.before_push(ws)
+            ok, res = git.push_to(ws, branch)
+        except Exception as e:                      # noqa: BLE001
             ok, res = False, str(e)
         url = ""
         if ok:                                   # a link to show the code: every change since the start, on GitHub

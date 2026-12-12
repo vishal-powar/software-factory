@@ -242,7 +242,7 @@ def test_node_profile_keeps_jest_config_esm_and_leaves_pnpm_alone(tmp_path):
     assert p["env"]["NODE_OPTIONS"] == "--experimental-vm-modules"
     assert "pnpm" in p["install"] and "npm install --no-save --no-audit --no-fund jest-junit" not in p["install"]
     assert "--prefix" in p["install"] and ".tools/node_modules/jest-junit" in p["test"]
-    plain = tmp_path / "plain"
+    plain = tmp_path.parent / (tmp_path.name + "-plain")      # outside the pnpm folder (lockfiles are looked up)
     plain.mkdir()
     (plain / "package.json").write_text(json.dumps({"scripts": {"test": "jest"}, "devDependencies": {"jest": "29"},
                                                      "dependencies": {"express": "4"}}))

@@ -29,16 +29,23 @@ phases:                   # order of the 8 phases; see docs/handbook/02-run-flow
   - integration
   - deliver
 
+delivery:                 # where the work goes (the contest judges the last commit on main)
+  target_branch: ""       # "" = a new branch factory/<run>; "main" = work on main itself and push there
+  push_each_task: true    # with a target branch: push after every green task (and always once at the end)
+
 quality:                  # gates reported in the scorecard; see docs/handbook/05-quality.md
   min_line_coverage: 70   # warning only
   require_all_criteria_covered: true
   require_health_check: true
+  fresh_clone_check: true # at the end: clone the final commit into an empty folder, install, reset db, build, test
   block_on_rule_severity: blocker
   ui_base_styles: auto    # "auto": a frontend with no styling of its own gets a neutral base stylesheet
                           # (core/ui_polish.py, 0 tokens); "off": never. Apps with their own design are never touched
   review:                 # the Reviewer (core/review.py, rules in standards/rules.yaml)
     rules: true           # free regex/script checks on every passing attempt; blockers fail the attempt
-    ai: "off"             # "off" (quoted: bare off is YAML for false) | advisory (report only) | blocking. Off since 11 Dec: it never changes the app,
+    ai: "blocking"        # "off" (quoted: bare off is YAML for false) | advisory (report only) | blocking (blocker findings send
+                          # the task back, never on its last try). A second model, not the builder's, checks every diff before
+                          # commit (contest: "the agent that writes the code should not be the only one to check it"). Was off on 11 Dec: it
                           # costs ~4K tokens a task and shares the per-minute limit with the builder
     max_diff_chars: 6000  # the AI reviewer sees at most this much of the task's diff
 

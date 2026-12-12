@@ -7,7 +7,7 @@ def test_ai_review_off_even_when_yaml_reads_false():
     assert _ai_mode({"ai": False}) == "off" and _ai_mode({"ai": "off"}) == "off" and _ai_mode({}) == "off"
     assert _ai_mode({"ai": "advisory"}) == "advisory"
     from core.settings import config
-    assert _ai_mode(config("factory")["quality"]["review"]) == "off"
+    assert _ai_mode(config("factory")["quality"]["review"]) == "blocking"   # second-model check on (contest)
 
 
 def test_a_crashing_task_does_not_end_the_run_and_the_report_is_written(monkeypatch):

@@ -14,6 +14,8 @@ models:
     event:REPLACE-coder-model: {tpm: 30000}
 
 factory:
+  delivery:
+    target_branch: main     # the contest judges the last commit on main: work there and push after every task
   budgets:
     task_attempts: 3
   control:

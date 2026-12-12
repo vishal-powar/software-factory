@@ -60,16 +60,20 @@ def sunset_package(deps) -> str | None:
 def sunset_docs(part_dir: Path, text: str, pkg: str, limit: int = 4) -> list[str]:
     """Sunset component docs (shipped in the package) for the components a task mentions, plus the layout ones.
     Paths relative to part_dir, for Aider's --read. Empty when the package is not installed."""
-    d = Path(part_dir) / "node_modules" / Path(pkg) / "agents" / "components"
+    agents = Path(part_dir) / "node_modules" / Path(pkg) / "agents"
+    # the package's own rules for agents (llms.txt) first: "point your factory at Sunset's agent rules before it
+    # writes any screen" (contest slides). llms-full.txt is too big for every call; the component files cover it.
+    first = [p.relative_to(part_dir).as_posix() for p in (agents / "llms.txt",) if p.is_file()]
+    d = agents / "components"
     if not d.exists():
-        return []
+        return first
     docs = {p.stem.lower(): p for p in d.glob("*.md")}
     low = text.lower()
     picked = [p for name, p in docs.items() if re.search(rf"\b{re.escape(name)}s?\b", low)]
     for name in ("page", "grid", "stack"):                 # layout is needed on every screen
         if name in docs and docs[name] not in picked:
             picked.append(docs[name])
-    return [p.relative_to(part_dir).as_posix() for p in picked[:limit]]
+    return first + [p.relative_to(part_dir).as_posix() for p in picked[:limit]]
 
 
 UI_SKILLS = Path(__file__).resolve().parent.parent / "standards" / "skills" / "ui"
@@ -108,20 +112,22 @@ def is_url(source: str) -> bool:
 
 
 # ------------------------------------------------------------------ 1. workspace
-def prepare(source: str, ws: Path, run_id: str) -> dict:
-    """Clone `source` into ws on branch factory/<run_id>. Returns facts for the event log."""
+def prepare(source: str, ws: Path, run_id: str, target_branch: str = "") -> dict:
+    """Clone `source` into ws on branch factory/<run_id>, or directly on `target_branch` (e.g. main: the contest
+    judges the last commit on main) when given. Returns facts for the event log."""
     ws = Path(ws)
     if (ws / ".git").exists():                                   # resumed run: already prepared
         return {"reused": True}
     ws.parent.mkdir(parents=True, exist_ok=True)
     if is_url(source):
-        _run(["git", "clone", "-q", source, str(ws)], ws.parent, 900)
+        from tools.git import auth_args
+        _run(["git", *auth_args(), "clone", "-q", source, str(ws)], ws.parent, 900)
         how = "cloned from URL"
     else:
         src = Path(source).expanduser().resolve()
         if not src.exists():
             raise RuntimeError(f"repo folder not found: {src}")
-        if (src / ".git").exists():
+        if (src / ".git").exists() or ((src / "HEAD").is_file() and (src / "objects").is_dir()):  # also bare
             _run(["git", "clone", "-q", "--no-hardlinks", str(src), str(ws)], ws.parent, 900)
             how = "cloned from local folder"
         else:                                                    # a plain folder: copy and start a repo
@@ -133,8 +139,14 @@ def prepare(source: str, ws: Path, run_id: str) -> dict:
     excl.parent.mkdir(parents=True, exist_ok=True)
     with open(excl, "a", encoding="utf-8") as f:
         f.write("\n# software factory\n" + "\n".join(EXCLUDE) + "\n")
-    branch = f"factory/{run_id}"
-    _run(["git", "checkout", "-q", "-b", branch], ws)
+    if target_branch:
+        branch = target_branch
+        cur = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], ws).strip()
+        if cur != branch:
+            _run(["git", "checkout", "-q", "-B", branch], ws)
+    else:
+        branch = f"factory/{run_id}"
+        _run(["git", "checkout", "-q", "-b", branch], ws)
     base = _run(["git", "rev-parse", "--short", "HEAD"], ws).strip()
     return {"how": how, "branch": branch, "base": base}
 
@@ -310,10 +322,23 @@ def _python_run(d: Path) -> tuple[str | None, str, str]:
     return None, "/", "Python"
 
 
+def _workspace_root(d: Path) -> Path:
+    """The folder holding pnpm-workspace.yaml / a lockfile for d (d itself, or a parent up to the git root)."""
+    d = Path(d).resolve()
+    for p in [d, *d.parents]:
+        if any((p / f).exists() for f in ("pnpm-workspace.yaml", "pnpm-lock.yaml", "yarn.lock", "package-lock.json")):
+            return p
+        if (p / ".git").exists():
+            break
+    return d
+
+
 def _node(d: Path) -> dict:
     pkg = _pkg(d)
     deps, scripts = _deps(pkg), pkg.get("scripts") or {}
-    pm = "pnpm" if (d / "pnpm-lock.yaml").exists() else "yarn" if (d / "yarn.lock").exists() else "npm"
+    root = _workspace_root(d)                # pnpm/yarn workspaces keep the lockfile at the repo root
+    pm = "pnpm" if (root / "pnpm-lock.yaml").exists() or (root / "pnpm-workspace.yaml").exists() \
+        else "yarn" if (root / "yarn.lock").exists() else "npm"
     # pnpm / yarn may not be installed on this machine: npx fetches them (no global install needed)
     pnpm = "pnpm" if shutil.which("pnpm") else "npx -y pnpm"
     yarn = "yarn" if shutil.which("yarn") else "npx -y yarn"
@@ -384,6 +409,12 @@ def _node(d: Path) -> dict:
         prof["build"] = f"{run_script} build"
     elif ts:
         prof["build"] = "npx tsc --noEmit"
+    # CI order: install -> typecheck -> test -> build. A separate "typecheck" script runs before the build (a
+    # type error fails the gate like a build error); brackets keep Windows' cmd from regrouping the &&.
+    tc = next((n for n in ("typecheck", "type-check", "check-types", "tsc") if scripts.get(n)), None)
+    if tc and not angular:
+        prof["typecheck"] = f"{run_script} {tc}"
+        prof["build"] = f"({run_script} {tc}) && ({prof['build']})" if prof.get("build") else f"{run_script} {tc}"
     if angular:
         pass                                                  # set above
     elif prof["framework"] == "next":

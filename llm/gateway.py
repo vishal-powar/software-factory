@@ -77,6 +77,8 @@ def call_model(chain: str, messages: list[dict], *, log: EventLog, agent: str,
         prompt_chars = sum(len(m.get("content", "")) for m in messages)
         log.emit("llm_call", phase=phase, task=task, role=agent, chain=chain, model="mock",
                  prompt_tokens=prompt_chars // 4, completion_tokens=len(text) // 4, latency_ms=1)
+        from core.trail import save_prompt
+        save_prompt(log, agent, task, "mock", messages, text)
         return text
 
     entries = config("models")["chains"][chain]
@@ -138,6 +140,8 @@ def call_model(chain: str, messages: list[dict], *, log: EventLog, agent: str,
                          key_id=key_id(entry), prompt_tokens=usage.get("prompt_tokens", 0),
                          completion_tokens=usage.get("completion_tokens", 0),
                          latency_ms=int((time.monotonic() - t0) * 1000))
+                from core.trail import save_prompt
+                save_prompt(log, agent, task, entry, messages, text)
                 return text
             except (httpx.HTTPError, KeyError, ValueError) as e:
                 failures += 1

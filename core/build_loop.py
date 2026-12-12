@@ -50,9 +50,20 @@ def scaffold_existing(sup) -> None:
     a check that already fails is switched off for this run, and tests that already fail never block us."""
     ws = Path(sup.state.extra["workspace"])
     profiles = sup.state.extra["profiles"]
+    # install every part first, then the database (its migrate/seed scripts need the installed packages), then
+    # the baseline: API tests need the database (contest stack: PostgreSQL in Docker Compose)
+    installed = {}
     for role in list(sup.state.extra["parts"]):
         pdir, prof = part_info(sup, role, "existing")
-        inst = run_step(pdir, prof, "install")
+        installed[role] = run_step(pdir, prof, "install")
+    from core import database
+    if database.compose_file(ws):
+        facts = database.prepare(ws, list((sup.state.extra.get("part_dirs") or {}).values()), sup.log.emit)
+        sup.state.extra["database"] = facts
+        sup.log.emit("notice", phase="scaffold", what=f"database setup: {facts}")
+    for role in list(sup.state.extra["parts"]):
+        pdir, prof = part_info(sup, role, "existing")
+        inst = installed[role]
         if not inst.ok:
             sup.log.emit("stuck", phase="scaffold", reason=f"installing the {role} ({prof.get('dir')}) failed; "
                                                          f"its tasks will be skipped:\n{inst.output[-800:]}")
@@ -633,6 +644,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
             log.emit("commit", phase="build", task=task.id, sha=sha, message=f"feat: {task.title}")
             log.emit("task_done", phase="build", task=task.id, sha=sha, changes=task.changes)
             sup.save()
+            sup.push_progress(f"task {task.id} done")
             return
         feedback = res.output
         h, is_loop = guard.record_error(task.id, feedback)
@@ -655,6 +667,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
                     log.emit("commit", phase="build", task=task.id, sha=sha, message=f"feat: {task.title}")
                     log.emit("task_done", phase="build", task=task.id, sha=sha, changes=task.changes)
                     sup.save()
+                    sup.push_progress(f"task {task.id} done")
                     return
                 info, res, feedback = info2, res2, res2.output
                 task_base = git.head(ws)                   # the corrected test is committed: attempts keep it
@@ -700,6 +713,8 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
         sha = git.commit(ws, f"feat(partial): {task.title} (task {task.id}; {info['failing']} new test(s) failing)")
         task.sha, task.status = sha, "unverified"
         log.emit("task_partial", phase="build", task=task.id, failing=info["failing"], sha=sha)
+        sup.save()
+        sup.push_progress(f"task {task.id} partial (existing tests pass)")
     else:
         git.revert_to(ws, sup.state.green_sha or task_base)
         task.status = "stuck"
@@ -852,6 +867,12 @@ def integration(sup) -> None:
     all_ids = [c["id"] for c in reqs.get("criteria", []) if not c.get("superseded_by")]
     api_url = None                                   # the started backend, handed to the frontend
     started: list = []                               # how to stop each part started for the runtime check
+    if sup.existing_repo and sup.state.extra.get("database", {}).get("database"):
+        # the final check runs as from a fresh clone: reset the database with the repo's own scripts first
+        from core import database
+        ok = database.reset(Path(sup.state.extra["workspace"]),
+                            list((sup.state.extra.get("part_dirs") or {}).values()), sup.log.emit)
+        sup.log.emit("notice", phase="integration", what=f"database reset before the final check: {'OK' if ok else 'not done'}")
     for role, stack in sorted(parts.items(), key=lambda kv: kv[0] == "frontend"):
         pdir, prof = part_info(sup, role, stack)
         # final full test run + criteria coverage (tests are named test_ac_<n>_...)

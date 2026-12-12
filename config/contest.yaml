@@ -44,4 +44,5 @@ factory:
 
 agents:
   builder:
-    max_output_tokens: 2000                      # Groq counts prompt + output against ~8K tokens a minute
+    max_output_tokens: 2000
+    map_tokens_existing: 512                     # smaller repo map: smaller prompts on a big repo (final run: 8-14K)                      # Groq counts prompt + output against ~8K tokens a minute

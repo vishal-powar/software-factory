@@ -402,6 +402,22 @@ TEST_LIKE = re.compile(r"(^|/)(tests?|__tests__|spec|specs)/|(^|/)test_[^/]*$|_t
                        r"|Tests?\.(java|cs|kt)$", re.I)
 
 
+def _source_edits(ws: Path, since: str) -> list[str]:
+    """Non-test files changed or added since `since`: what the builder actually did to the code."""
+    changed = git._git(ws, "diff", "--name-only", since, check=False).splitlines()
+    new = git._git(ws, "ls-files", "--others", "--exclude-standard", check=False).splitlines()
+    return [f for f in dict.fromkeys(changed + new) if f and not TEST_LIKE.search(f)]
+
+
+def _no_edit_feedback(out: str, previous: str | None) -> str:
+    """Feedback after an attempt that changed no code: say why, ask for small edits, keep the last real failure."""
+    why = ("it timed out" if "timed out" in out else
+           "the reply was cut off at the output token limit" if "token limit" in out else "it made no edit")
+    note = (f"Your previous attempt changed no code ({why}). Reply with SHORT search/replace blocks: only the lines "
+            "that change plus a line of context, one small block per change, never whole functions or files.")
+    return note + ("\n\nThe failure to fix is still:\n" + previous if previous else "")
+
+
 def _write_task_tests(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria: list[dict],
                       conventions: str) -> list[str]:
     """Tests first: visible tests in the project, held-back tests in runs/<id>/held_back/. Returns test files."""
@@ -578,6 +594,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
     max_attempts = guard.task_attempts      # per task: an extra attempt here must not change other tasks
     existing_won = False
     doctored = False
+    no_edit = False
     task_cap = config("factory")["budgets"].get("task_tokens", 0)
     attempt, info = 0, {}
     while attempt < max_attempts:
@@ -621,6 +638,15 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
         if not ran:
             log.emit("edit_errors", phase="build", task=task.id, attempt=attempt, errors=[out[-400:]])
         _protect_tests(sup, ws, pdir, prof, task, task_base, test_files)
+        edits = _source_edits(ws, task_base)
+        no_edit = not ran and not edits
+        if no_edit:
+            # Aider failed (timeout, reply cut off) and wrote nothing: testing the untouched code would only feed the
+            # same failure back and could send the test doctor after a correct test (run 1a6e, 12 Dec)
+            feedback = _no_edit_feedback(out, feedback)
+            log.emit("retry", phase="build", task=task.id, attempt=attempt, error_hash=f"no-edit-{attempt}",
+                     why=feedback[:1500])
+            continue
         task.status = "testing"
         sup.save()
         log.emit("station", phase="build", task=task.id, station="test", attempt=attempt)
@@ -648,7 +674,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
             return
         feedback = res.output
         h, is_loop = guard.record_error(task.id, feedback)
-        if (not doctored and info["regressions"] == 0 and info["lint_ok"] and info["build_ok"]
+        if (not doctored and edits and info["regressions"] == 0 and info["lint_ok"] and info["build_ok"]
                 and info.get("failing_tests") and (is_loop or attempt >= max_attempts)
                 and all(t.split("::")[0] in test_files for t in info["failing_tests"])):
             # guard "test doctor": only our NEW tests fail, again and again, and nothing else is wrong -> maybe
@@ -706,7 +732,13 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
             break
 
     # ---- out of attempts
-    if not info:
+    if no_edit:                                     # the last attempt wrote nothing: there is no code to keep
+        git.revert_to(ws, sup.state.green_sha or task_base)
+        task.status = "stuck"
+        task.stuck_reason = "the builder changed no code on its last attempt (timed out or reply cut off)"
+        log.emit("revert", phase="build", task=task.id, sha=sup.state.green_sha)
+        log.emit("stuck", phase="build", task=task.id, reason=task.stuck_reason)
+    elif not info:
         task.status, task.stuck_reason = "stuck", "no time left to build it"
         log.emit("stuck", phase="build", task=task.id, reason=task.stuck_reason)
     elif info["regressions"] == 0 and info["lint_ok"] and info["build_ok"] and info["suite_ran"]:

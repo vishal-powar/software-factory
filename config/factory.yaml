@@ -55,9 +55,9 @@ questions:                # an unclear spec (core/supervisor.py: _judge_open_que
   wait_seconds: 120
 
 human_help:               # ask a person when a task is about to end partial/stuck (core/build_loop.py)
-  mode: "off"             # "off" (fully hands-off) | "on_stuck". Every answer counts as ONE human intervention
+  mode: "on_stuck"             # "off" (fully hands-off) | "on_stuck". Every answer counts as ONE human intervention
   wait_seconds: 180       # how long the factory waits for an answer; no answer -> it carries on as before
-  max_per_run: 2          # at most this many questions in one run
+  max_per_run: 99          # at most this many questions in one run
 
 defaults:                 # used when the spec says nothing and the Architect cannot decide
   backend_stack: python-fastapi

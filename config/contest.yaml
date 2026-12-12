@@ -1,22 +1,32 @@
-# Contest day (12 Dec). Merged ON TOP of factory.yaml, agents.yaml and models.yaml. No keys here: EVENT_BASE_URL and
-# EVENT_API_KEY (the judges' endpoint), GROQ_API_KEY, GITHUB_TOKEN, FLOOR_URL and FLOOR_TOKEN live in .env.
+# Contest day (12 Dec). Merged ON TOP of factory.yaml, agents.yaml and models.yaml. No keys here: GROQ_API_KEY,
+# EVENT_BASE_URL / EVENT_API_KEY (the judges' shared model), GITHUB_TOKEN, FLOOR_URL and FLOOR_TOKEN live in .env.
+#
+# Decision: Groq first. The judges' shared model (qwen3-coder-next) has no token limit but slowed to ~9-12 tokens/s
+# under every team's load (Aider timed out after 600 s). Groq is fast but allows ~7-8K tokens a minute per model, so
+# a builder prompt too large for it gets a rate-limit error and that try moves on to the shared model automatically.
 
 models:
-  chains:                     # first choice first. The judges serve one model: qwen3-coder-next (self-hosted).
-    planner: ["event:qwen3-coder-next", "groq:openai/gpt-oss-120b"]
-    coder:   ["event:qwen3-coder-next", "groq:qwen/qwen3.8-27b"]
-    review:  ["groq:openai/gpt-oss-120b", "event:qwen3-coder-next"]   # a different model checks the coder's work
+  chains:
+    planner: ["groq:openai/gpt-oss-120b", "groq:qwen/qwen3.8-27b", "event:qwen3-coder-next"]
+    coder:   ["groq:openai/gpt-oss-120b", "groq:qwen/qwen3.8-27b", "event:qwen3-coder-next"]
+    review:  ["groq:openai/gpt-oss-20b", "event:qwen3-coder-next"]   # not the coder's first model
+  gateway:
+    timeout_seconds: 600                         # the shared model can be slow when it is the fallback
 
 factory:
   delivery:
-    target_branch: main       # the judges take the last commit on main: work there, push after every green task
+    target_branch: main
   addons:
-    issues: false             # the judges hand change requests over as plain text (control screen), not as issues
+    issues: false                                # change requests come as plain text (control screen)
   budgets:
     task_attempts: 3
+    same_error_limit: 2
+    max_tasks: 10
+    task_tokens: 120000
+    run_tokens: 2000000
   control:
     team_display: Bot the Builders
 
 agents:
   builder:
-    max_output_tokens: 4000   # self-hosted model, no per-minute token cap announced
+    max_output_tokens: 2000                      # Groq counts prompt + output against ~8K tokens a minute

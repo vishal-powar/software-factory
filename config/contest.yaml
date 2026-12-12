@@ -1,0 +1,20 @@
+# Contest day (12 Dec). Merged ON TOP of factory.yaml, agents.yaml and models.yaml. No keys here: EVENT_BASE_URL and
+# EVENT_API_KEY (the judges' endpoint), GROQ_API_KEY, GITHUB_TOKEN, FLOOR_URL and FLOOR_TOKEN live in .env.
+
+models:
+  chains:                     # first choice first. The judges serve one model: qwen3-coder-next (self-hosted).
+    planner: ["event:qwen3-coder-next", "groq:openai/gpt-oss-120b"]
+    coder:   ["event:qwen3-coder-next", "groq:qwen/qwen3.8-27b"]
+    review:  ["groq:openai/gpt-oss-120b", "event:qwen3-coder-next"]   # a different model checks the coder's work
+
+factory:
+  delivery:
+    target_branch: main       # the judges take the last commit on main: work there, push after every green task
+  budgets:
+    task_attempts: 3
+  control:
+    team_display: Bot the Builders
+
+agents:
+  builder:
+    max_output_tokens: 4000   # self-hosted model, no per-minute token cap announced

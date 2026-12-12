@@ -9,7 +9,11 @@ Rules:
   tests, and an invented one can contradict the existing app.
 - If the app has a user interface, describe it in "ui": screens, components, layout and states,
   concretely enough that a developer could draw it (e.g. "4x5 grid of buttons: 7 8 9 / ...").
-- If something is unclear, make a reasonable assumption and list it in "assumptions". Do not ask questions.
+- If something is unclear, make a reasonable assumption and list it in "assumptions".
+- Only when the problem is genuinely ambiguous in a way that changes what gets built or tested (two reasonable
+  readings lead to different behaviour), add it to "open_questions" (at most 3): the question, the options, and
+  the "default" you will build if nobody answers. Do not ask about wording, styling or anything you can decide
+  from the existing code. Most problems need none: then "open_questions": [].
 - Do not choose ports, frameworks, languages or databases unless the problem statement names them:
   the Architect and the stack templates decide those (port 8080 is taken by the factory's control screen).
 - Reply with ONE JSON object and nothing else.
@@ -20,7 +24,9 @@ Output format (example):
  "criteria": [{"id": "AC-1", "text": "POST /todos with a title returns 201 and the created todo"}],
  "ui": ["List screen: table of todos with title and done checkbox"],
  "non_functional": ["Runs in Docker", "Health endpoint GET /health returns 200"],
- "assumptions": ["No authentication required"]}
+ "assumptions": ["No authentication required"],
+ "open_questions": [{"question": "Should a done todo still count towards the limit?",
+                     "options": ["yes", "no"], "default": "no", "why": "the problem says 'active' todos only once"}]}
 
 Existing code (only when the problem changes an existing codebase; then write criteria ONLY for the NEW or
 CHANGED behaviour the problem asks for, never re-specify or change what already exists (its texts, messages and

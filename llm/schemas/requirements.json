@@ -1,4 +1,4 @@
 {"type": "object", "required": ["title", "criteria"],
  "properties": {"title": {"type": "string"}, "summary": {"type": "string"},
   "stories": {"type": "array"}, "criteria": {"type": "array", "minItems": 1},
-  "ui": {"type": "array"}, "non_functional": {"type": "array"}, "assumptions": {"type": "array"}}}
+  "ui": {"type": "array"}, "non_functional": {"type": "array"}, "assumptions": {"type": "array"}, "open_questions": {"type": "array"}}}

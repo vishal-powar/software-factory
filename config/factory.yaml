@@ -49,6 +49,11 @@ quality:                  # gates reported in the scorecard; see docs/handbook/0
                           # costs ~4K tokens a task and shares the per-minute limit with the builder
     max_diff_chars: 6000  # the AI reviewer sees at most this much of the task's diff
 
+questions:                # an unclear spec (core/supervisor.py: _judge_open_questions)
+  mode: decide            # decide: choose the stated default on purpose and write it down | ask: show the question on the
+                          # control screen and wait (an answer counts as one human intervention)
+  wait_seconds: 120
+
 human_help:               # ask a person when a task is about to end partial/stuck (core/build_loop.py)
   mode: "off"             # "off" (fully hands-off) | "on_stuck". Every answer counts as ONE human intervention
   wait_seconds: 180       # how long the factory waits for an answer; no answer -> it carries on as before

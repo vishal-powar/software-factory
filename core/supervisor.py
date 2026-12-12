@@ -200,7 +200,10 @@ class Supervisor:
     def _start_addons(self, stop: threading.Event) -> None:
         """Optional add-ons in their own modules (built separately): the Factory Floor reporter and the GitHub
         issues poller. Each is started if present and never allowed to break the run."""
+        addons = config("factory").get("addons") or {}
         for mod, args in (("core.floor_reporter", (self.rd,)), ("core.issues", (self.rd, self.state.extra.get("repo")))):
+            if addons.get(mod.split(".")[-1], True) is False:       # e.g. addons: {issues: false}
+                continue
             try:
                 import importlib
                 m = importlib.import_module(mod)

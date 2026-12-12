@@ -67,6 +67,10 @@ defaults:                 # used when the spec says nothing and the Architect ca
 price_table_usd_per_million:   # "equivalent cost" for the report; free models really cost $0
   default: {input: 0.15, output: 0.60}
 
+addons:                     # optional add-ons started with every run (each does nothing without its settings in .env)
+  floor_reporter: true      # Factory Floor reporting (FLOOR_URL, FLOOR_TOKEN)
+  issues: true              # GitHub issues as new stories (polls every open issue of the run's repo)
+
 control:
   port: 8080
   team_display: Bot the Builders

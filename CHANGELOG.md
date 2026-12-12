@@ -41,6 +41,15 @@ Each part has a handbook page in docs/handbook/.
 
 
 
+
+## 0.25.1 - judgement: an unclear spec is asked or decided on purpose, and written down
+
+- The Requirements Analyst lists genuinely ambiguous points in `open_questions` (at most 3), each with the default it
+  will build. `questions.mode: decide` (default) takes the default on purpose; `ask` shows the question on the
+  control screen and waits `wait_seconds` (an answer counts as one intervention; no answer = the default). Every
+  point becomes an assumption ("Unclear: ... -> ... (decided on purpose / answered by a person)") in
+  requirements.md and FACTORY.md, plus a `decision` event; a person's answer also becomes a criterion.
+
 ## 0.25.0 - contest rules: push to main, the stack, a second check, the trail
 
 - **Delivery to main** (`delivery.target_branch: main` or start option `branch=main`): the factory works on main

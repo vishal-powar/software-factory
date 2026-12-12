@@ -369,8 +369,39 @@ class Supervisor:
             if notes:
                 r.setdefault("assumptions", []).append("Exact texts not given by the problem are left free "
                                                         "(factory guard): " + "; ".join(notes))
+        r = self._judge_open_questions(r)
         self.doc("requirements.json", json.dumps(r, indent=2), "requirements")
         self.doc("requirements.md", planning.requirements_md(r), "requirements")
+
+    def _judge_open_questions(self, r: dict) -> dict:
+        """Judgement: an unclear point is asked (questions.mode: ask, answered on the control screen, waits
+        wait_seconds) or decided on purpose (mode: decide, the default). Either way it is written down: as an
+        assumption (requirements.md, FACTORY.md) and as a "decision" event. No answer in time -> the default."""
+        qs = [q for q in (r.get("open_questions") or []) if isinstance(q, dict) and q.get("question")][:3]
+        if not qs:
+            return r
+        cfg = config("factory").get("questions") or {}
+        mode = str(cfg.get("mode", "decide")).lower()
+        from core import questions
+        for q in qs:
+            default = str(q.get("default") or (q.get("options") or ["the simplest reading"])[0])
+            text = q["question"] + (f" Options: {', '.join(map(str, q['options']))}." if q.get("options") else "") \
+                + f" If nobody answers, the factory builds: {default}."
+            answer = None
+            if mode == "ask":
+                answer = questions.ask(self.rd, self.log, text, phase="requirements",
+                                       timeout_s=int(cfg.get("wait_seconds", 120)))
+            chosen = (answer or "").strip() or default
+            how = "answered by a person" if answer else ("no answer in time, decided" if mode == "ask"
+                                                         else "decided on purpose")
+            note = f"Unclear: {q['question']} -> {chosen} ({how}" + (f"; why: {q['why']}" if q.get("why") else "") + ")"
+            r.setdefault("assumptions", []).append(note)
+            self.log.emit("decision", phase="requirements", question=q["question"], chosen=chosen, how=how)
+            if answer:
+                # the person's answer becomes part of the spec the criteria are checked against
+                r.setdefault("criteria", []).append({"id": f"AC-{len(r.get('criteria', [])) + 1}",
+                                                     "text": f"{q['question']} -> {chosen}"})
+        return r
 
     def architecture(self) -> None:
         if self.existing_repo:              # the codebase already decided the architecture: no model call

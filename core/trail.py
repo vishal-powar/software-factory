@@ -105,6 +105,8 @@ def factory_md(sup) -> str:
             decisions.append(f"- Guard **{d.get('guard')}**: {str(d.get('what', ''))[:300]}")
         elif typ == "change_applied":
             decisions.append(f"- Change request applied: {str(d.get('summary') or d.get('how') or '')[:300]}")
+        elif typ == "decision":
+            pass                                         # already in the assumptions ("Unclear: ... -> ...")
         elif typ == "question":
             decisions.append(f"- Asked a person: {str(d.get('question', ''))[:300]}")
         elif typ == "answer":

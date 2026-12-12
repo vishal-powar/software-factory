@@ -1,4 +1,4 @@
-# Contest day (12 Dec). Merged ON TOP of factory.yaml, agents.yaml and models.yaml. No keys here: GROQ_API_KEY,
+# Contest day (12 Dec). Merged ON TOP of factory.yaml, agents.yaml and models.yaml. No keys here: GROQ_API_KEY, GROQ_API_KEY_2,
 # EVENT_BASE_URL / EVENT_API_KEY (the judges' shared model), GITHUB_TOKEN, FLOOR_URL and FLOOR_TOKEN live in .env.
 #
 # Decision: Groq first. The judges' shared model (qwen3-coder-next) has no token limit but slowed to ~9-12 tokens/s
@@ -6,10 +6,18 @@
 # a builder prompt too large for it gets a rate-limit error and that try moves on to the shared model automatically.
 
 models:
-  chains:
-    planner: ["groq:openai/gpt-oss-120b", "groq:qwen/qwen3.8-27b", "event:qwen3-coder-next"]
-    coder:   ["groq:openai/gpt-oss-120b", "groq:qwen/qwen3.8-27b", "event:qwen3-coder-next"]
-    review:  ["groq:openai/gpt-oss-20b", "event:qwen3-coder-next"]   # not the coder's first model
+  providers:
+    groq2:                                       # a teammate's own Groq account: its own per-minute and daily allowance
+      base_url: https://api.groq.com/openai/v1
+      key_env: GROQ_API_KEY_2
+  chains:                                        # when one key is busy this minute, the same model on the other key goes first
+    planner: ["groq:openai/gpt-oss-120b", "groq2:openai/gpt-oss-120b", "groq:qwen/qwen3.8-27b", "event:qwen3-coder-next"]
+    coder:   ["groq:qwen/qwen3.8-27b", "groq2:qwen/qwen3.8-27b", "groq:openai/gpt-oss-120b", "groq2:openai/gpt-oss-120b", "event:qwen3-coder-next"]
+    review:  ["groq:openai/gpt-oss-20b", "groq2:openai/gpt-oss-20b", "event:qwen3-coder-next"]   # not the coder's model
+  limits:                                        # the second key's limits, so the factory can switch keys by room
+    groq2:openai/gpt-oss-120b: {tpd: 200000, rpd: 1000, tpm: 8000}
+    groq2:openai/gpt-oss-20b:  {tpd: 200000, rpd: 1000, tpm: 8000}
+    groq2:qwen/qwen3.8-27b:    {tpd: 200000, rpd: 1000, tpm: 8000}
   gateway:
     timeout_seconds: 600                         # the shared model can be slow when it is the fallback
 

@@ -15,18 +15,18 @@ models:
       base_url: https://api.groq.com/openai/v1
       key_env: GROQ_API_KEY_3
   chains:                                        # when one key is busy this minute, the same model on the other key goes first
-    planner: ["event:z-ai/glm-5.3-flash", "groq:openai/gpt-oss-120b", "groq2:openai/gpt-oss-120b", "groq3:openai/gpt-oss-120b", "groq:qwen/qwen3.8-27b"]
+    planner: ["groq:openai/gpt-oss-120b", "groq2:openai/gpt-oss-120b", "groq3:openai/gpt-oss-120b", "event:z-ai/glm-5.3-flash", "groq:qwen/qwen3.8-27b"]   # small prompts: Groq is fast (glm hung 5+ min on the plan at 17:31)
     coder:   ["event:z-ai/glm-5.3-flash", "groq:qwen/qwen3.8-27b", "groq2:qwen/qwen3.8-27b", "groq3:qwen/qwen3.8-27b", "groq:openai/gpt-oss-120b", "groq2:openai/gpt-oss-120b", "groq3:openai/gpt-oss-120b"]
     review:  ["groq:openai/gpt-oss-20b", "groq2:openai/gpt-oss-20b", "groq3:openai/gpt-oss-20b", "event:z-ai/glm-5.3-flash"]   # not the coder's model
   limits:                                        # the second key's limits, so the factory can switch keys by room
     groq2:openai/gpt-oss-120b: {tpd: 200000, rpd: 1000, tpm: 8000}
     groq2:openai/gpt-oss-20b:  {tpd: 200000, rpd: 1000, tpm: 8000}
-    groq2:qwen/qwen3.8-27b:    {tpd: 200000, rpd: 1000, tpm: 8000}
+    groq2:qwen/qwen3.8-27b:    {tpd: 200000, rpd: 1000, tpm: 8000, itpm: 7000}
     groq3:openai/gpt-oss-120b: {tpd: 200000, rpd: 1000, tpm: 8000}
     groq3:openai/gpt-oss-20b:  {tpd: 200000, rpd: 1000, tpm: 8000}
-    groq3:qwen/qwen3.8-27b:    {tpd: 200000, rpd: 1000, tpm: 8000}
+    groq3:qwen/qwen3.8-27b:    {tpd: 200000, rpd: 1000, tpm: 8000, itpm: 7000}
   gateway:
-    timeout_seconds: 600                         # the shared model can be slow when it is the fallback
+    timeout_seconds: 300                         # give up on a hanging model after 5 min (x2 tries), then fall back
 
 factory:
   delivery:

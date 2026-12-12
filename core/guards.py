@@ -118,8 +118,13 @@ def order_by_room(chain: list[str], estimate: int) -> list[str]:
     """Models that can take the call NOW first (chain order kept among them), then the soonest free ones.
     Groq's free tier gives each model its own 8K tokens a minute: switching model beats waiting
     (rehearsal 11 Dec: waits of 45 s and Aider 429s while another model was idle)."""
-    scored = [(wait_needed(e, estimate, tpm_of(e)), i, e) for i, e in enumerate(chain)]
-    return [e for _, _, e in sorted(scored, key=lambda x: (x[0] > 0, x[0], x[1]))]
+    # Only models with a tokens-per-minute limit swap places. A model without one (e.g. a slow shared endpoint
+    # listed last as a fallback) always "has room" and jumped ahead of Groq right after every Groq call
+    # (practice run 7d88: 4-10 minutes on it instead of a 45 s wait): it keeps its place in the chain.
+    limited = [i for i, e in enumerate(chain) if tpm_of(e)]
+    scored = [(wait_needed(chain[i], estimate, tpm_of(chain[i])), i, chain[i]) for i in limited]
+    ordered = iter(e for _, _, e in sorted(scored, key=lambda x: (x[0] > 0, x[0], x[1])))
+    return [next(ordered) if i in limited else e for i, e in enumerate(chain)]
 
 
 def tpm_of(entry: str) -> int | None:

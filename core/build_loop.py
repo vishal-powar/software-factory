@@ -209,7 +209,22 @@ class _NoCriteria(Exception):
     pass
 
 
-def _check_tests(pdir: Path, prof: dict, files: list[str]) -> StepResult | None:
+def _expected_missing(output: str, task_files: list[str] | None) -> bool:
+    """Test-first: a new test imports the component or module this task is about to create, so before the build it
+    cannot be resolved. That is expected, not a broken test (final run fc61: tasks 3-5 lost every test this way and
+    were marked done with no code). True when every unresolved import names one of the task's own files."""
+    if not task_files:
+        return False
+    missing = re.findall(r"(?:Failed to resolve import|Cannot find module|Module not found[^\n]*?resolve)\s*['\"]([^'\"]+)['\"]",
+                         output)
+    if not missing:
+        return False
+    stems = {Path(f).stem.lower() for f in task_files}
+    return all(Path(m).stem.lower() in stems for m in missing) and not re.search(
+        r"SyntaxError|Unexpected token|error TS\d+|ReferenceError", output)
+
+
+def _check_tests(pdir: Path, prof: dict, files: list[str], task_files: list[str] | None = None) -> StepResult | None:
     """New tests must at least lint and import, otherwise they would block the Builder for nothing."""
     if not files:
         return None
@@ -226,6 +241,8 @@ def _check_tests(pdir: Path, prof: dict, files: list[str]) -> StepResult | None:
     broken = re.search(r"Failed to resolve import|Cannot find module|Module not found|SyntaxError|"
                        r"ReferenceError: \w+ is not defined|Unexpected token|error TS\d+|Transform failed",
                        r.output)
+    if broken and _expected_missing(r.output, task_files):
+        return None                                  # imports what this task will create: fine before the build
     return StepResult(ok=False, output=r.output, ran=True) if broken else None
 
 
@@ -452,7 +469,7 @@ def _write_task_tests(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, crit
                 log.emit("guard", phase="build", task=task.id, guard="plain matchers",
                          what=f"{fixed_m} jest-dom matcher(s) (e.g. toBeChecked) rewritten as plain assertions: "
                               "@testing-library/jest-dom is not set up in this project")
-            check = _check_tests(pdir, prof, test_files)
+            check = _check_tests(pdir, prof, test_files, task.files)
             if check is None or check.ok:
                 break
             feedback_t = check.output[-1500:]
@@ -490,7 +507,7 @@ def _related_tests(pdir: Path, task: st.Task, limit: int = 3000, sup=None, code_
     of the task's files. Rehearsal 12 Dec (library, change request): the change task's tests invented
     {"member_id": 1} and three loans of a book with 2 copies, because the test writer had never seen the loans API
     that task 1 had just built; 3 tries and the test doctor were spent on a test that could not pass."""
-    parts = [_project_tests(pdir, task, limit)]
+    parts = [_test_helpers(pdir), _project_tests(pdir, task, limit)]
     if sup is not None:
         shared = set(task.files)
         earlier = {t.id for t in sup.state.tasks if t.id != task.id and t.status in ("done", "unverified")
@@ -525,6 +542,34 @@ def _related_tests(pdir: Path, task: st.Task, limit: int = 3000, sup=None, code_
 def _factory_test_files(pdir: Path) -> list[str]:
     from core.repo import walk
     return [r for r in walk(pdir, max_depth=6) if TEST_LIKE.search(r) and "task_" in Path(r).name]
+
+
+HELPER_RX = re.compile(r"(^|/)(tests?|__tests__|spec)/[^/]*(helper|util|setup|fixture|factor|support|context)[^/]*\.\w+$"
+                       r"|(^|/)(test-utils|testUtils|conftest)\.\w+$", re.I)
+
+
+def _test_helpers(pdir: Path, limit: int = 3000) -> str:
+    """The project's own test helpers (test/helpers.ts, conftest.py, test-utils.tsx ...). Final run fc61: the API is
+    mounted under /api and the helper adds that prefix and the login token; the test writer called the app with raw
+    URLs instead, every call got 404, and tasks 1-2 could never pass. The helpers are shown first, with a rule."""
+    from core.repo import walk
+    out, used = [], 0
+    for rel in walk(pdir, max_depth=6):
+        if not HELPER_RX.search(rel) or "node_modules" in rel or "task_" in Path(rel).name:
+            continue
+        text = (pdir / rel).read_text(encoding="utf-8", errors="replace")
+        chunk = f"--- {rel} ---\n{text}"
+        if used + len(chunk) > limit:
+            chunk = chunk[: max(0, limit - used)] + "\n... (trimmed)"
+        out.append(chunk)
+        used += len(chunk)
+        if used >= limit:
+            break
+    if not out:
+        return ""
+    return ("THE PROJECT'S TEST HELPERS: use them for every request, login and setup step exactly as the "
+            "project's own tests do (they add the base path such as /api and the auth token). Never call the app or "
+            "fetch with a raw URL that bypasses them.\n\n" + "\n\n".join(out))
 
 
 def _project_tests(pdir: Path, task: st.Task, limit: int = 3000) -> str:
@@ -652,6 +697,12 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
         log.emit("station", phase="build", task=task.id, station="test", attempt=attempt)
         ok, info, res = _gate(sup, role, pdir, prof, tuple(task.update_tests))
         log.emit("test_result", phase="build", task=task.id, attempt=attempt, **info)
+        if ok and not edits and not test_files:
+            # final run fc61: no tests (dropped) and a builder that changed nothing passed on the old tests alone
+            ok = False
+            feedback = ("Nothing was changed and this task has no new tests, so the old tests passing proves nothing. "
+                        "Make the change the task asks for in: " + ", ".join(task.files))
+            info = {**info, "no_change": True}
         if ok:
             log.emit("station", phase="build", task=task.id, station="review", attempt=attempt)
             blocked, review_fb = _review(sup, ws, task, task_base, criteria, attempt,
@@ -672,7 +723,8 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
             sup.save()
             sup.push_progress(f"task {task.id} done")
             return
-        feedback = res.output
+        if not info.get("no_change"):
+            feedback = res.output
         h, is_loop = guard.record_error(task.id, feedback)
         if (not doctored and edits and info["regressions"] == 0 and info["lint_ok"] and info["build_ok"]
                 and info.get("failing_tests") and (is_loop or attempt >= max_attempts)
@@ -741,9 +793,14 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
     elif not info:
         task.status, task.stuck_reason = "stuck", "no time left to build it"
         log.emit("stuck", phase="build", task=task.id, reason=task.stuck_reason)
+    elif info.get("no_change"):
+        git.revert_to(ws, sup.state.green_sha or task_base)
+        task.status, task.stuck_reason = "stuck", "the builder made no change and there are no new tests"
+        log.emit("stuck", phase="build", task=task.id, reason=task.stuck_reason)
     elif info["regressions"] == 0 and info["lint_ok"] and info["build_ok"] and info["suite_ran"]:
         sha = git.commit(ws, f"feat(partial): {task.title} (task {task.id}; {info['failing']} new test(s) failing)")
         task.sha, task.status = sha, "unverified"
+        sup.state.green_sha = sha or git.head(ws)       # later reverts must not undo pushed work (run fc61)
         log.emit("task_partial", phase="build", task=task.id, failing=info["failing"], sha=sha)
         sup.save()
         sup.push_progress(f"task {task.id} partial (existing tests pass)")

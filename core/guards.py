@@ -127,6 +127,36 @@ def order_by_room(chain: list[str], estimate: int) -> list[str]:
     return [next(ordered) if i in limited else e for i, e in enumerate(chain)]
 
 
+# ---------------------------------------------------------------- fit-aware routing (final run 9baa, 12 Dec)
+# Groq rejects a prompt bigger than a model's per-minute limit ("Request too large ... Limit 7000, Requested 14254")
+# after ~70 s of retries. Remember what was rejected and how far our estimate undercounts, and skip models a prompt
+# cannot fit instead of calling them again.
+_too_large: dict[str, int] = {}          # model -> its limit as the API stated it
+_ratio = [1.0]                           # real prompt size / our estimate, learned from rejections
+
+
+def note_too_large(entry: str, output: str, estimate: int) -> bool:
+    m = re.search(r"Limit (\d+), Requested (\d+)", output or "")
+    if not m:
+        return False
+    limit, requested = int(m.group(1)), int(m.group(2))
+    _too_large[entry] = min(limit, _too_large.get(entry, limit))
+    if estimate > 0:
+        _ratio[0] = max(_ratio[0], requested / estimate)
+    return True
+
+
+def fits(entry: str, estimate: int) -> bool:
+    """False when this prompt cannot fit the model's per-minute limit (so calling it only wastes time)."""
+    cap = _too_large.get(entry) or min([v for v in (tpm_of(entry), itpm_of(entry)) if v] or [0]) or None
+    return not cap or estimate * _ratio[0] <= cap
+
+
+def itpm_of(entry: str) -> int | None:
+    from core.settings import config
+    return ((config("models").get("limits") or {}).get(entry) or {}).get("itpm")
+
+
 def tpm_of(entry: str) -> int | None:
     from core.settings import config
     lim = (config("models").get("limits") or {}).get(entry) or {}

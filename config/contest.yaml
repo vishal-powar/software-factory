@@ -10,6 +10,8 @@ models:
 factory:
   delivery:
     target_branch: main       # the judges take the last commit on main: work there, push after every green task
+  addons:
+    issues: false             # the judges hand change requests over as plain text (control screen), not as issues
   budgets:
     task_attempts: 3
   control:

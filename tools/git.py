@@ -92,8 +92,10 @@ def push_to(ws: Path, branch: str, tries: int = 3) -> tuple[bool, str]:
                 return False, last
         try:
             _git(ws, "fetch", "-q", "origin", branch)
-            _git(ws, "rebase", "-q", f"origin/{branch}")
+            _git(ws, "rebase", "-q", "-X", "theirs", f"origin/{branch}")
         except RuntimeError as e:
+            # final run fc61: a conflict in FACTORY.md / factory-logs left every later push failing. "theirs" in a
+            # rebase = our own commits win on conflicting lines; if even that fails, abort and report.
             _git(ws, "rebase", "--abort", check=False)
             return False, f"push rejected and rebase failed: {e}"[:500]
     return False, last

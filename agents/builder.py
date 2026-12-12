@@ -85,7 +85,9 @@ def instruction(task: dict, criteria: list[dict], conventions: str, feedback: st
     from agents.base import playbook
     lines += ["", playbook("builder"), "", "Project conventions (follow them exactly):", conventions.strip(), "",
               "Rules: change only what the task needs; keep existing tests passing and keep the texts, messages and "
-              "behaviour they check exactly as they are; do NOT edit or delete tests; no placeholder code, no TODOs."]
+              "behaviour they check exactly as they are; do NOT edit or delete tests; no placeholder code, no TODOs.",
+              "Keep every search/replace block short: search only the lines that change plus a line of context, "
+              "never a whole function or file (long replies get cut off at the output limit and change nothing)."]
     if task.get("update_tests"):
         lines += ["", "A change request changed earlier behaviour. These existing test files check the OLD behaviour; "
                       "update the tests in them that contradict the change so they check the new behaviour, and keep "

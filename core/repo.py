@@ -635,10 +635,28 @@ def conventions(ws: Path, part: dict, task_text: str = "") -> str:
         ui = ui_skills(pr, task_text)
         if ui:
             lines += ["", ui]
+    mig = migration_rule(ws / part["dir"])
+    if mig:
+        lines.append(mig)
     r = rules_text(ws, 1000)
     if r:
         lines += ["", "Project rules:", r]
     return "\n".join(lines)
+
+
+def migration_rule(pdir: Path) -> str:
+    """Projects whose tables come from numbered .sql migrations: a schema change needs a NEW migration file (run 1a6e,
+    12 Dec: a column added only to the ORM schema made every test's database setup fail)."""
+    sql = [f for f in walk(pdir) if f.endswith(".sql") and "/migrations/" in "/" + f]
+    if not sql:
+        return ""
+    folder = sql[0].rsplit("/", 1)[0]
+    last = sorted(f.rsplit("/", 1)[1] for f in sql if f.rsplit("/", 1)[0] == folder)[-1]
+    m = re.match(r"\d+", last)
+    nxt = f"{int(m.group()) + 1:0{len(m.group())}d}_<what>.sql" if m else "a new .sql file named like the others"
+    return (f"- Database: the tables come from the migration files in '{folder}' (last: {last}). A schema change (new "
+            f"column or table) needs a NEW migration file there ({nxt}) as well as the schema/model change; never "
+            "edit an existing migration.")
 
 
 

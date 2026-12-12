@@ -1,0 +1,5 @@
+{"summary": "Todos can be filtered by status: one change task, built next.",
+ "new_criteria": [{"id": "N1", "text": "GET /todos?done=true returns only finished todos"}],
+ "replaced": [],
+ "ops": [{"op": "add", "title": "Filter todos by status", "part": "backend", "criteria": ["N1"],
+          "files": ["app/routes/todos.py"], "update_tests": []}]}

@@ -1,0 +1,7 @@
+body{font:15px/1.5 Inter,Segoe UI,Arial,sans-serif;margin:0;background:#f5f5f5;color:#171717}
+header{display:flex;gap:10px;align-items:center;padding:12px 20px;background:#fff;border-bottom:3px solid #4F46E5}
+header b{color:#4F46E5;margin-right:auto}
+button,a{background:#4F46E5;color:#fff;border:0;border-radius:8px;padding:7px 12px;cursor:pointer;text-decoration:none;font:inherit}
+main{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:20px}
+pre,ol{background:#fff;border:1px solid #E2E8F0;border-radius:12px;padding:16px;margin:0}
+li.done{color:#16a34a} li.stuck{color:#E11D48} li.dropped{text-decoration:line-through;color:#64748B}

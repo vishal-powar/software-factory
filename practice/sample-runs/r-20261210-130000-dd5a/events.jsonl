@@ -1,0 +1,38 @@
+{"ts": "2026-12-10T13:00:00.825Z", "run": "r-20261210-130000-dd5a", "seq": 1, "phase": null, "task": null, "type": "override", "data": {"key": "auth", "value": "mock"}}
+{"ts": "2026-12-10T13:00:00.826Z", "run": "r-20261210-130000-dd5a", "seq": 2, "phase": null, "task": null, "type": "run_start", "data": {"mode": "new", "resumed": false}}
+{"ts": "2026-12-10T13:00:00.827Z", "run": "r-20261210-130000-dd5a", "seq": 3, "phase": "intake", "task": null, "type": "phase_start", "data": {}}
+{"ts": "2026-12-10T13:00:00.827Z", "run": "r-20261210-130000-dd5a", "seq": 4, "phase": "intake", "task": null, "type": "doc_written", "data": {"name": "spec.md", "chars": 197}}
+{"ts": "2026-12-10T13:00:00.827Z", "run": "r-20261210-130000-dd5a", "seq": 5, "phase": "intake", "task": null, "type": "phase_end", "data": {}}
+{"ts": "2026-12-10T13:00:00.828Z", "run": "r-20261210-130000-dd5a", "seq": 6, "phase": "requirements", "task": null, "type": "phase_start", "data": {}}
+{"ts": "2026-12-10T13:00:00.831Z", "run": "r-20261210-130000-dd5a", "seq": 7, "phase": "requirements", "task": null, "type": "llm_call", "data": {"role": "requirements", "chain": "planner", "model": "mock", "prompt_tokens": 339, "completion_tokens": 200, "latency_ms": 1}}
+{"ts": "2026-12-10T13:00:00.831Z", "run": "r-20261210-130000-dd5a", "seq": 8, "phase": "requirements", "task": null, "type": "doc_written", "data": {"name": "requirements.json"}}
+{"ts": "2026-12-10T13:00:00.832Z", "run": "r-20261210-130000-dd5a", "seq": 9, "phase": "requirements", "task": null, "type": "doc_written", "data": {"name": "requirements.md"}}
+{"ts": "2026-12-10T13:00:00.832Z", "run": "r-20261210-130000-dd5a", "seq": 10, "phase": "requirements", "task": null, "type": "phase_end", "data": {}}
+{"ts": "2026-12-10T13:00:00.832Z", "run": "r-20261210-130000-dd5a", "seq": 11, "phase": "architecture", "task": null, "type": "phase_start", "data": {}}
+{"ts": "2026-12-10T13:00:00.833Z", "run": "r-20261210-130000-dd5a", "seq": 12, "phase": "architecture", "task": null, "type": "llm_call", "data": {"role": "architect", "chain": "planner", "model": "mock", "prompt_tokens": 825, "completion_tokens": 177, "latency_ms": 1}}
+{"ts": "2026-12-10T13:00:00.835Z", "run": "r-20261210-130000-dd5a", "seq": 13, "phase": "architecture", "task": null, "type": "doc_written", "data": {"name": "blueprint.yaml"}}
+{"ts": "2026-12-10T13:00:00.836Z", "run": "r-20261210-130000-dd5a", "seq": 14, "phase": "architecture", "task": null, "type": "doc_written", "data": {"name": "design.md"}}
+{"ts": "2026-12-10T13:00:00.836Z", "run": "r-20261210-130000-dd5a", "seq": 15, "phase": "architecture", "task": null, "type": "phase_end", "data": {}}
+{"ts": "2026-12-10T13:00:00.837Z", "run": "r-20261210-130000-dd5a", "seq": 16, "phase": "scaffold", "task": null, "type": "phase_start", "data": {}}
+{"ts": "2026-12-10T13:00:00.839Z", "run": "r-20261210-130000-dd5a", "seq": 17, "phase": "scaffold", "task": null, "type": "error", "data": {"error": "template 'python-fastapi' not built yet (milestone M1); scaffold skipped"}}
+{"ts": "2026-12-10T13:00:00.839Z", "run": "r-20261210-130000-dd5a", "seq": 18, "phase": "scaffold", "task": null, "type": "phase_end", "data": {}}
+{"ts": "2026-12-10T13:00:00.840Z", "run": "r-20261210-130000-dd5a", "seq": 19, "phase": "plan", "task": null, "type": "phase_start", "data": {}}
+{"ts": "2026-12-10T13:00:00.842Z", "run": "r-20261210-130000-dd5a", "seq": 20, "phase": "plan", "task": null, "type": "llm_call", "data": {"role": "planner", "chain": "planner", "model": "mock", "prompt_tokens": 545, "completion_tokens": 111, "latency_ms": 1}}
+{"ts": "2026-12-10T13:00:00.843Z", "run": "r-20261210-130000-dd5a", "seq": 21, "phase": "plan", "task": null, "type": "doc_written", "data": {"name": "plan.json"}}
+{"ts": "2026-12-10T13:00:00.843Z", "run": "r-20261210-130000-dd5a", "seq": 22, "phase": "plan", "task": null, "type": "doc_written", "data": {"name": "plan.md"}}
+{"ts": "2026-12-10T13:00:00.843Z", "run": "r-20261210-130000-dd5a", "seq": 23, "phase": "plan", "task": null, "type": "phase_end", "data": {}}
+{"ts": "2026-12-10T13:00:00.844Z", "run": "r-20261210-130000-dd5a", "seq": 24, "phase": "build", "task": null, "type": "phase_start", "data": {}}
+{"ts": "2026-12-10T13:00:00.844Z", "run": "r-20261210-130000-dd5a", "seq": 25, "phase": "build", "task": 1, "type": "task_start", "data": {"title": "Todo model and SQLite storage"}}
+{"ts": "2026-12-10T13:00:00.844Z", "run": "r-20261210-130000-dd5a", "seq": 26, "phase": "build", "task": 1, "type": "error", "data": {"error": "build loop not built yet (milestone M1)"}}
+{"ts": "2026-12-10T13:00:00.845Z", "run": "r-20261210-130000-dd5a", "seq": 27, "phase": "build", "task": 2, "type": "task_start", "data": {"title": "Create and list endpoints with validation"}}
+{"ts": "2026-12-10T13:00:00.845Z", "run": "r-20261210-130000-dd5a", "seq": 28, "phase": "build", "task": 2, "type": "error", "data": {"error": "build loop not built yet (milestone M1)"}}
+{"ts": "2026-12-10T13:00:00.845Z", "run": "r-20261210-130000-dd5a", "seq": 29, "phase": "build", "task": 3, "type": "task_start", "data": {"title": "Mark done and delete endpoints"}}
+{"ts": "2026-12-10T13:00:00.846Z", "run": "r-20261210-130000-dd5a", "seq": 30, "phase": "build", "task": 3, "type": "error", "data": {"error": "build loop not built yet (milestone M1)"}}
+{"ts": "2026-12-10T13:00:00.846Z", "run": "r-20261210-130000-dd5a", "seq": 31, "phase": "build", "task": null, "type": "phase_end", "data": {}}
+{"ts": "2026-12-10T13:00:00.846Z", "run": "r-20261210-130000-dd5a", "seq": 32, "phase": "integration", "task": null, "type": "phase_start", "data": {}}
+{"ts": "2026-12-10T13:00:00.847Z", "run": "r-20261210-130000-dd5a", "seq": 33, "phase": "integration", "task": null, "type": "error", "data": {"error": "integration not built yet (milestone M3)"}}
+{"ts": "2026-12-10T13:00:00.847Z", "run": "r-20261210-130000-dd5a", "seq": 34, "phase": "integration", "task": null, "type": "phase_end", "data": {}}
+{"ts": "2026-12-10T13:00:00.847Z", "run": "r-20261210-130000-dd5a", "seq": 35, "phase": "deliver", "task": null, "type": "phase_start", "data": {}}
+{"ts": "2026-12-10T13:00:00.851Z", "run": "r-20261210-130000-dd5a", "seq": 36, "phase": "deliver", "task": null, "type": "doc_written", "data": {"name": "SUMMARY.md"}}
+{"ts": "2026-12-10T13:00:00.852Z", "run": "r-20261210-130000-dd5a", "seq": 37, "phase": "deliver", "task": null, "type": "phase_end", "data": {}}
+{"ts": "2026-12-10T13:00:00.852Z", "run": "r-20261210-130000-dd5a", "seq": 38, "phase": null, "task": null, "type": "run_end", "data": {"status": "done"}}

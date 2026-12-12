@@ -1,0 +1,54 @@
+# Free model providers and fallback chains.
+# Rules: free tiers only, nothing paid. Limits are per model, so different agents use different models.
+# Check limits again before the demo: https://console.groq.com/docs/rate-limits
+
+providers:
+  groq:
+    base_url: https://api.groq.com/openai/v1
+    key_env: GROQ_API_KEY
+  openrouter:
+    base_url: https://openrouter.ai/api/v1
+    key_env: OPENROUTER_API_KEY
+  event:                                   # the organizers' shared models (announced at the 10:00 kickoff)
+    base_url: http://localhost:9999/v1     # placeholder; set EVENT_BASE_URL in .env
+    base_url_env: EVENT_BASE_URL           # OpenAI-compatible base URL, e.g. https://llm.example.com/v1
+    append_v1: false
+    key_env: EVENT_API_KEY
+  ollama:
+    base_url_env: OLLAMA_BASE_URL          # defaults to http://localhost:11434
+    base_url: http://localhost:11434/v1
+    key_env: null                          # local, no key
+
+# A chain is tried left to right. "provider:model".
+# Contest day: put the shared models first, e.g. "event:qwen3-coder-30b", then run `python factory.py models`.
+# Replace <...> placeholders after testing models on your machine (milestone M1).
+chains:
+  planner:
+    - groq:openai/gpt-oss-120b
+    - groq:qwen/qwen3.8-27b
+    - ollama:qwen2.5-coder:7b
+  coder:
+    - groq:qwen/qwen3.8-27b
+    - groq:openai/gpt-oss-120b
+    - groq:openai/gpt-oss-20b      # third daily budget (token rule T6)
+    - ollama:qwen2.5-coder:7b
+  review:
+    - groq:openai/gpt-oss-20b
+    - groq:qwen/qwen3.8-27b
+    - ollama:qwen2.5-coder:7b
+
+# Free-tier daily limits, used by `python factory.py quota` (no model call needed).
+# tpd = tokens per day, rpd = requests per day. From console.groq.com/docs/rate-limits (Dec 2026).
+limits:
+  groq:openai/gpt-oss-120b: {tpd: 200000, rpd: 1000, tpm: 8000}   # tpm: tokens per minute, used for pacing
+  groq:openai/gpt-oss-20b:  {tpd: 200000, rpd: 1000, tpm: 8000}   # (core/guards.py: wait instead of a rejection)
+  groq:qwen/qwen3.8-27b:    {tpd: 200000, rpd: 1000, tpm: 8000}
+
+quota:
+  typical_run_tokens: 150000   # used by `factory.py quota` to estimate runs left (190K on 10 Dec before fixes)
+
+gateway:
+  reasoning_effort: low        # gpt-oss models (Groq): keeps the hidden reasoning short; answers stay complete
+  timeout_seconds: 120
+  max_failures_per_model: 2     # then move to the next model in the chain
+  max_backoff_seconds: 30       # cap on waiting for a retry-after header

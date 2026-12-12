@@ -1,0 +1,222 @@
+"""Guards: checks without a model call that stop a known failure BEFORE tokens are spent on it
+(guardrails in the tools, not only in the prompt). Each guard logs what it did, so the report shows it.
+
+1. invented_texts()  After the Requirements Analyst, in an existing codebase: an exact text in quotes that appears
+                     neither in the problem statement nor anywhere in the codebase is an invention. The criterion
+                     keeps its meaning but loses the exact wording ("a suitable message"), so no test can pin it.
+                     (Rehearsal 11 Dec: invented "No products found" fought the app's "No products yet.")
+2. pace()            Before a model call: if this model already used close to its tokens-per-minute in the last
+                     60 s, wait a few seconds instead of being rejected (Groq free tier: 8K/min per model; a
+                     rejected Aider call lost ~70 s each time).
+3. existing wins     In the build loop (core/build_loop.py): when the project's OWN tests keep regressing on a task,
+                     the builder is told the existing test wins and a new test may stay failing; the task can then
+                     be delivered as partial instead of stuck.
+"""
+from __future__ import annotations
+
+import re
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+QUOTED = re.compile(r"""["'“‘]([^"'“”‘’\n]{3,80})["'”’]""")
+
+
+def _looks_like_code(s: str) -> bool:
+    """Paths, routes, identifiers, numbers, CSS selectors and code are not 'texts' a user reads."""
+    s = s.strip()
+    if s.startswith(("/", ".", "#", "-", "$", "{", "<", "http")) or any(ch in s for ch in "=()_{}[];:"):
+        return True
+    if re.fullmatch(r"[a-z][A-Za-z0-9]*", s):          # a field or variable name: stock, inStock, price
+        return True
+    if re.fullmatch(r"[\d.,%]+", s) or re.fullmatch(r"[A-Z]{2,}[ -]?\d*", s):   # numbers, codes like AC-3, GET
+        return True
+    return False
+
+
+def _corpus(ws: Path, limit_files: int = 4000) -> str:
+    from core.repo import walk
+    chunks, n = [], 0
+    for rel in walk(ws, max_depth=7):
+        if rel.endswith((".js", ".jsx", ".ts", ".tsx", ".vue", ".py", ".java", ".html", ".md", ".json", ".go",
+                         ".cs", ".kt", ".rb", ".php", ".yml", ".yaml", ".txt")) and "lock" not in rel:
+            try:
+                chunks.append((Path(ws) / rel).read_text(encoding="utf-8", errors="replace").lower())
+            except OSError:
+                continue
+            n += 1
+            if n >= limit_files:
+                break
+    return "\n".join(chunks)
+
+
+def invented_texts(reqs: dict, spec: str, ws: Path | None) -> tuple[dict, list[str]]:
+    """Rewrite criteria whose quoted exact texts appear nowhere in the problem or the codebase.
+    Returns (requirements, notes)."""
+    known = spec.lower() + "\n" + (_corpus(ws) if ws else "")
+    notes = []
+    for c in reqs.get("criteria", []):
+        text = c.get("text", "")
+        new = text
+        for m in QUOTED.finditer(text):
+            inner = m.group(1).strip()
+            if _looks_like_code(inner) or inner.lower().rstrip(".!") in known:
+                continue
+            new = new.replace(m.group(0), "a suitable text (exact wording is free)")
+            notes.append(f"{c.get('id')}: invented text \"{inner}\" removed (not in the problem or the codebase)")
+        c["text"] = new
+    return reqs, notes
+
+
+# ---------------------------------------------------------------- pacing
+_recent: dict[str, list[tuple[float, int]]] = {}
+
+
+def record(model: str, tokens: int) -> None:
+    _recent.setdefault(model, []).append((time.monotonic(), int(tokens)))
+
+
+def pace(model: str, estimate: int, tpm: int | None, log=None, max_wait: float = 45.0) -> float:
+    """Wait until `estimate` more tokens fit in this model's tokens-per-minute window. Returns seconds waited."""
+    if not tpm or model.startswith(("ollama:", "mock")):
+        return 0.0
+    waited = 0.0
+    while waited < max_wait:
+        now = time.monotonic()
+        window = [(t, n) for t, n in _recent.get(model, []) if now - t < 60]
+        _recent[model] = window
+        used = sum(n for _, n in window)
+        if used + estimate <= tpm or not window:
+            break
+        wait = min(max(1.0, 60 - (now - window[0][0]) + 0.5), max_wait - waited)
+        if log is not None:
+            log.emit("rate_limit", model=model, wait_s=round(wait, 1), reason="pacing: tokens per minute",
+                     used_last_minute=used, next_call=estimate)
+        time.sleep(wait)
+        waited += wait
+    return waited
+
+
+def wait_needed(model: str, estimate: int, tpm: int | None) -> float:
+    """Seconds until `estimate` tokens fit in this model's minute (0 = fits now)."""
+    if not tpm:
+        return 0.0
+    now = time.monotonic()
+    window = [(t, n) for t, n in _recent.get(model, []) if now - t < 60]
+    used = sum(n for _, n in window)
+    if used + estimate <= tpm or not window:
+        return 0.0
+    freed, need = 0, used + estimate - tpm
+    for t, n in window:                                   # oldest first: when enough has left the window
+        freed += n
+        if freed >= need:
+            return max(0.0, 60 - (now - t) + 0.5)
+    return 60.0
+
+
+def order_by_room(chain: list[str], estimate: int) -> list[str]:
+    """Models that can take the call NOW first (chain order kept among them), then the soonest free ones.
+    Groq's free tier gives each model its own 8K tokens a minute: switching model beats waiting
+    (rehearsal 11 Dec: waits of 45 s and Aider 429s while another model was idle)."""
+    scored = [(wait_needed(e, estimate, tpm_of(e)), i, e) for i, e in enumerate(chain)]
+    return [e for _, _, e in sorted(scored, key=lambda x: (x[0] > 0, x[0], x[1]))]
+
+
+def tpm_of(entry: str) -> int | None:
+    from core.settings import config
+    lim = (config("models").get("limits") or {}).get(entry) or {}
+    return lim.get("tpm")
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+# ---------------------------------------------------------------- criteria in the right part
+API_RX = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE)\s+/\S*|\bendpoint\b|\bAPI\b|status (code )?\d{3}|returns? (a )?\d{3}")
+UI_RX = re.compile(r"\b(page|screen|button|checkbox|badge|input|search box|form|table|row|displays?|shows?|"
+                   r"click|types?|rendered|visible|hidden|UI|list on)\b", re.I)
+
+
+def part_of(text: str) -> str | None:
+    """'backend' for an API-only criterion, 'frontend' for a UI-only one, None when it mentions both or neither."""
+    api, ui = bool(API_RX.search(text)), bool(UI_RX.search(text))
+    if api and not ui:
+        return "backend"
+    if ui and not api:
+        return "frontend"
+    return None
+
+
+def route_criteria(sup, log=None) -> list[str]:
+    """A frontend task cannot satisfy an API criterion (and the other way round): its test can never pass.
+    Move such criteria to a task of the right part (a waiting one, or a new one placed before the frontend task).
+    (Rehearsal 11 Dec: "GET /products?inStock=true" landed in the frontend change task -> always partial.)"""
+    from core import state as st
+    parts = set((sup.state.extra.get("parts") or {}).keys()) or {p.role for p in sup.blueprint().parts}
+    if not {"backend", "frontend"} <= parts:
+        return []
+    reqs = sup.read_json("requirements.json")
+    text = {c["id"]: c["text"] for c in reqs.get("criteria", [])}
+    notes = []
+    for t in list(sup.state.tasks):
+        if t.status != "waiting":
+            continue
+        wrong = [c for c in t.criteria if part_of(text.get(c, "")) not in (None, t.part)]
+        if not wrong:
+            continue
+        target_part = part_of(text[wrong[0]])
+        target = next((x for x in sup.state.tasks if x.part == target_part and x.status == "waiting" and x.id != t.id),
+                      None)
+        if target is None:
+            target = st.Task(id=max(x.id for x in sup.state.tasks) + 1, part=target_part, changes=list(t.changes),
+                             title=f"{t.title} ({target_part} part)"[:160],
+                             files=[])
+            idx = sup.state.tasks.index(t)
+            sup.state.tasks.insert(idx if target_part == "backend" else idx + 1, target)
+        t.criteria = [c for c in t.criteria if c not in wrong]
+        target.criteria += [c for c in wrong if c not in target.criteria]
+        notes.append(f"{', '.join(wrong)} moved from task {t.id} ({t.part}) to task {target.id} ({target_part})")
+        if not t.criteria:                       # nothing left for this task: it is not needed
+            t.status, t.stuck_reason = "dropped", "its criteria belong to another part"
+    if notes:
+        sup.save()
+        for n in notes:
+            (log or sup.log).emit("guard", phase=sup.state.phase, guard="criteria in the right part", what=n)
+    return notes
+
+
+# --- guard "plain matchers" (rehearsal 12 Dec, run 136d) --------------------------------------------------------
+# The test writer used jest-dom matchers (toBeChecked) in a Vitest project without @testing-library/jest-dom:
+# "Invalid Chai property: toBeChecked" -> 3 tries wasted on code that was right. Rewritten mechanically, 0 tokens.
+_E = r"expect\(((?:[^()]|\([^()]*\))+)\)"
+_MATCHERS = [
+    (_E + r"\.not\.toBeInTheDocument\(\)", r"expect(\1).toBeNull()"),
+    (_E + r"\.toBeInTheDocument\(\)", r"expect(\1).toBeTruthy()"),
+    (_E + r"\.not\.toBeChecked\(\)", r"expect((\1).checked).toBe(false)"),
+    (_E + r"\.toBeChecked\(\)", r"expect((\1).checked).toBe(true)"),
+    (_E + r"\.not\.toBeDisabled\(\)", r"expect((\1).disabled).toBe(false)"),
+    (_E + r"\.toBeDisabled\(\)", r"expect((\1).disabled).toBe(true)"),
+    (_E + r"\.toBeEnabled\(\)", r"expect((\1).disabled).toBe(false)"),
+    (_E + r"\.not\.toBeVisible\(\)", r"expect(\1).toBeFalsy()"),
+    (_E + r"\.toBeVisible\(\)", r"expect(\1).toBeTruthy()"),
+    (_E + r"\.toHaveTextContent\(([^()]*)\)", r"expect((\1).textContent).toContain(\2)"),
+    (_E + r"\.toHaveValue\(([^()]*)\)", r"expect(String((\1).value)).toBe(String(\2))"),
+    (_E + r"\.toHaveAttribute\(([^(),]*)\)", r"expect((\1).hasAttribute(\2)).toBe(true)"),
+]
+JEST_DOM = re.compile(r"\.(not\.)?(toBeInTheDocument|toBeChecked|toBeDisabled|toBeEnabled|toBeVisible|"
+                      r"toHaveTextContent|toHaveValue|toHaveAttribute|toHaveClass|toHaveStyle)\(")
+
+
+def plain_matchers(text: str, test_libs: list[str] | None) -> tuple[str, int]:
+    """Rewrite jest-dom matchers to plain assertions when @testing-library/jest-dom is not installed (or not set up).
+    Returns (new text, number of rewrites)."""
+    if any("jest-dom" in x for x in (test_libs or [])) and "jest-dom" in text:
+        return text, 0                               # installed and imported by the test: leave it
+    n = 0
+    for pat, rep in _MATCHERS:
+        text, k = re.subn(pat, rep, text)
+        n += k
+    text = re.sub(r"^\s*import\s+['\"]@testing-library/jest-dom[^'\"]*['\"];?\s*\n", "", text, flags=re.M) \
+        if not any("jest-dom" in x for x in (test_libs or [])) else text
+    return text, n

@@ -1,0 +1,10 @@
+{"app_name": "todo-api", "mode": "new", "app_type": "generic",
+ "parts": [{"role": "backend", "stack": "python-fastapi", "db": "sqlite"}],
+ "auth": "mock", "deploy": {"docker": true, "compose": true, "push_image": false},
+ "assumptions": ["No stack named in the spec; chose python-fastapi (default backend)"],
+ "data_model": ["Todo: id int, title str (required, non-empty), done bool (default false)"],
+ "endpoints": [
+  {"method": "POST", "path": "/todos", "purpose": "Create (AC-1, AC-2)"},
+  {"method": "GET", "path": "/todos", "purpose": "List (AC-3)"},
+  {"method": "PATCH", "path": "/todos/{id}", "purpose": "Mark done (AC-4)"},
+  {"method": "DELETE", "path": "/todos/{id}", "purpose": "Delete (AC-5)"}]}

@@ -1,0 +1,18 @@
+# Templates the Architect may choose from. Each id has a folder stacks/<id>/ with profile.yaml.
+# Status "planned" = folder not built yet (see the Build plan); the factory refuses to scaffold it.
+- id: python-fastapi
+  kind: backend
+  status: ready          # built in M1
+  tags: [python, fastapi, rest, api, crud, sqlite, postgres]
+- id: react-vite-ts
+  kind: frontend
+  status: planned        # milestone M2
+  tags: [react, typescript, vite, web, ui, dashboard]
+- id: node-express-ts
+  kind: backend
+  status: planned        # milestone M3
+  tags: [node, express, javascript, typescript, rest, api]
+- id: generic
+  kind: any
+  status: planned        # fallback when nothing fits; less reliable
+  tags: [other]

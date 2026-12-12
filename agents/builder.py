@@ -1,0 +1,201 @@
+"""The Builder: edits code for one task, using Aider (https://aider.chat) driven by a free model.
+
+Why Aider: it already solves "apply a model's code edits to files reliably" for open models
+(search/replace diffs, a repo map, retries on malformed edits). We call it as a command-line tool:
+
+    aider --model groq/<model> --message "<instruction>" --yes-always --no-auto-commits ... <files>
+
+The factory, not Aider, owns git (commit / revert), tests and the gate.
+
+Model names: our chain entries "provider:model" become Aider/LiteLLM names:
+    groq:openai/gpt-oss-120b -> groq/openai/gpt-oss-120b
+    openrouter:x/y:free      -> openrouter/x/y:free
+    ollama:qwen2.5-coder:7b  -> ollama_chat/qwen2.5-coder:7b
+
+Tokens: Aider prints "Tokens: 2.3k sent, 410 received." per model call; we add them up and emit an
+llm_call event, so the dashboard counts the Builder's tokens like every other agent.
+
+Mock mode (FACTORY_MOCK_LLM=1): writes canned files from llm/mock/builder/<task id>/ instead of calling
+Aider, so the whole build loop can be tested and demonstrated without keys or network.
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from core.events import EventLog
+from core.settings import ROOT, config, env, mock_llm
+
+PROVIDER_PREFIX = {"groq": "groq/", "openrouter": "openrouter/", "ollama": "ollama_chat/"}
+
+
+def _model_settings(model: str, spec: dict) -> Path:
+    """Aider model settings: cap the output tokens it asks for. Groq counts prompt + requested output against the
+    free tier's 8K tokens per minute; asking for a model's full 16K output made every request "too large"."""
+    from core.settings import path_setting
+    p = path_setting("runs") / ".aider.model.settings.yml"
+    extra = f"    max_tokens: {int(spec.get('max_output_tokens', 2500))}\n"
+    if "gpt-oss" in model:
+        # reasoning models spend output tokens on thinking first: with 2000 max and default effort they answered
+        # with nothing ("has hit a token limit", 0 output; rehearsal 12 Dec, run 136d)
+        # 3000, not more: Groq counts prompt + max_tokens against the 8K tokens a minute, and 4000 made requests
+        # "too large" for gpt-oss (rehearsal 12 Dec, library run f00a); low effort needs little room to think
+        extra = f"    max_tokens: {max(3000, int(spec.get('max_output_tokens', 2500)))}\n    reasoning_effort: low\n"
+    p.write_text(f"- name: {model}\n  extra_params:\n{extra}", encoding="utf-8")
+    return p
+
+
+def aider_model(entry: str) -> str:
+    provider, model = entry.split(":", 1)
+    # any other provider is an OpenAI-compatible endpoint (e.g. the organizers' shared models): LiteLLM's
+    # "openai/<model>" with OPENAI_API_BASE / OPENAI_API_KEY set for the Aider process (see build_task)
+    return PROVIDER_PREFIX.get(provider, "openai/") + model
+
+
+def _tokens(text: str) -> tuple[int, int]:
+    sent = recv = 0
+    for s, r in re.findall(r"Tokens:\s*([\d.,]+k?)\s*sent,\s*([\d.,]+k?)\s*received", text):
+        sent += _num(s)
+        recv += _num(r)
+    return sent, recv
+
+
+def _num(s: str) -> int:
+    s = s.replace(",", "")
+    return int(float(s[:-1]) * 1000) if s.endswith("k") else int(float(s))
+
+
+def ollama_running() -> bool:
+    import httpx
+    try:
+        return httpx.get((env("OLLAMA_BASE_URL") or "http://localhost:11434") + "/api/tags", timeout=2).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def instruction(task: dict, criteria: list[dict], conventions: str, feedback: str | None) -> str:
+    lines = [f"Implement this task in the existing project: {task['title']}", "",
+             "Acceptance criteria this task must satisfy:"]
+    lines += [f"- {c['id']}: {c['text']}" for c in criteria] or ["- (see title)"]
+    from agents.base import playbook
+    lines += ["", playbook("builder"), "", "Project conventions (follow them exactly):", conventions.strip(), "",
+              "Rules: change only what the task needs; keep existing tests passing and keep the texts, messages and "
+              "behaviour they check exactly as they are; do NOT edit or delete tests; no placeholder code, no TODOs."]
+    if task.get("update_tests"):
+        lines += ["", "A change request changed earlier behaviour. These existing test files check the OLD behaviour; "
+                      "update the tests in them that contradict the change so they check the new behaviour, and keep "
+                      "every other test in them unchanged (only these files): " + ", ".join(task["update_tests"])]
+    if feedback and task.get("update_tests"):
+        lines += ["", "Your previous attempt failed. Fix the code. A test may change ONLY if it is in the update files "
+                      "listed above AND checks the old behaviour the change replaced. Failure details:", feedback]
+    elif feedback:
+        lines += ["", "Your previous attempt failed. Fix the code (never the tests). Failure details:", feedback]
+    return "\n".join(lines)
+
+
+def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: str, feedback: str | None,
+               files: list[str], *, log: EventLog, attempt: int, existing_repo: bool = False,
+               read_files: list[str] | None = None) -> tuple[bool, str]:
+    """read_files: reference docs Aider may read but not edit (e.g. the project's own pattern files)."""
+    """Returns (ran_ok, output). ran_ok=False means Aider itself failed on every model (not a test failure)."""
+    if mock_llm():
+        return _mock_build(part_dir, task, log=log, attempt=attempt)
+    if not shutil.which("aider"):
+        return False, "Aider is not installed (run setup.ps1 / setup.sh)"
+    spec = config("agents")["builder"]
+    chain = config("models")["chains"][spec["model_chain"]]
+    msg = instruction(task, criteria, conventions, feedback)
+    existing = [f for f in files if (part_dir / f).exists()]
+    from core import guards
+    est_all = (len(msg) + sum((part_dir / f).stat().st_size for f in existing + list(read_files or [])
+                     if (part_dir / f).is_file())) // 4 \
+        + int(spec.get("map_tokens_existing" if existing_repo else "map_tokens", 1024)) + 1500 \
+        + int(spec.get("max_output_tokens", 2000))
+    chain = [e for e in guards.order_by_room(chain, est_all) if not e.startswith("ollama:")] + \
+        [e for e in chain if e.startswith("ollama:")]                # a model with room this minute goes first
+    last = ""
+    for i, entry in enumerate(chain):
+        provider = entry.split(":", 1)[0]
+        key_env = config("models")["providers"][provider].get("key_env")
+        if key_env and not env(key_env):
+            log.emit("fallback", phase="build", task=task["id"], role="builder", skipped=entry,
+                     reason=f"no API key ({key_env})")
+            continue
+        if provider == "ollama" and not ollama_running():
+            log.emit("fallback", phase="build", task=task["id"], role="builder", skipped=entry,
+                     reason="Ollama is not running on this machine")
+            continue
+        cmd = ["aider", "--model", aider_model(entry), "--message", msg, "--yes-always", "--no-auto-commits",
+               "--no-dirty-commits", "--no-show-model-warnings", "--no-check-update", "--no-analytics",
+               "--no-pretty", "--no-stream", "--no-auto-lint", "--no-auto-test", "--no-suggest-shell-commands",
+               "--edit-format", spec.get("edit_format", "diff"), "--map-tokens",
+               str(spec.get("map_tokens_existing", 2048) if existing_repo else spec.get("map_tokens", 1024)),
+               *[a for f in (read_files or []) if (part_dir / f).exists() for a in ("--read", f)],
+               "--model-settings-file", str(_model_settings(aider_model(entry), spec)),
+               *existing]
+        # BROWSER: a harmless command, so Aider cannot open Groq/Aider help pages in the user's browser on a 429
+        aider_env = {**os.environ, "PYTHONIOENCODING": "utf-8",
+                     "BROWSER": f'"{sys.executable}" -c "pass" %s'}
+        if provider == "ollama":
+            aider_env["OLLAMA_API_BASE"] = env("OLLAMA_BASE_URL") or "http://localhost:11434"
+        elif provider not in PROVIDER_PREFIX:
+            from llm.gateway import provider_endpoint
+            base, key = provider_endpoint(provider)
+            aider_env.update(OPENAI_API_BASE=base, OPENAI_API_KEY=key or "none")
+        from core import guards
+        est = (len(msg) + sum((part_dir / f).stat().st_size for f in existing + list(read_files or [])
+                     if (part_dir / f).is_file())) // 4 \
+            + int(spec.get("map_tokens_existing" if existing_repo else "map_tokens", 1024)) + 1500 \
+            + int(spec.get("max_output_tokens", 2500))
+        guards.pace(entry, est, guards.tpm_of(entry), log=log)
+        t0 = time.monotonic()
+        try:
+            p = subprocess.run(cmd, cwd=part_dir, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=600, env=aider_env, stdin=subprocess.DEVNULL)
+            out = (p.stdout or "") + (p.stderr or "")
+            code = p.returncode
+        except subprocess.TimeoutExpired:
+            out, code = "Aider timed out after 600s", -1
+        sent, recv = _tokens(out)
+        guards.record(entry, sent + recv)
+        from llm.gateway import key_id
+        log.emit("llm_call", phase="build", task=task["id"], role="builder", chain=spec["model_chain"],
+                 model=entry, key_id=key_id(entry), prompt_tokens=sent, completion_tokens=recv,
+                 latency_ms=int((time.monotonic() - t0) * 1000), attempt=attempt)
+        # Success = Aider applied edits, or the model answered without an API error (e.g. "already done";
+        # the gate then decides). Only real API/connection errors move on to the next model: switching after a
+        # successful edit would let a second model work on top of the first one's change (fixed 11 Dec).
+        applied = "Applied edit" in out
+        api_error = re.search(r"(RateLimitError|AuthenticationError|APIConnectionError|NotFoundError|"
+                              r"ServiceUnavailableError|InternalServerError|Timeout|timed out|"
+                              r"BadRequestError|ContextWindowExceededError)", out)
+        # an empty answer is not an answer: "has hit a token limit" with ~0 output tokens, or nothing received at
+        # all, moves on to the next model in the same try instead of spending the try (rehearsal 12 Dec, 136d)
+        empty = not applied and ("hit a token limit" in out or (recv == 0 and sent == 0 and code == 0))
+        if applied or (code == 0 and not api_error and not empty):
+            return True, out[-3000:]
+        last = out[-1500:]
+        if i + 1 < len(chain):
+            log.emit("fallback", phase="build", task=task["id"], role="builder", frm=entry, to=chain[i + 1],
+                     reason=last[-300:])
+    return False, last
+
+
+def _mock_build(part_dir: Path, task: dict, *, log: EventLog, attempt: int) -> tuple[bool, str]:
+    src = ROOT / "llm" / "mock" / "builder" / str(task["id"])
+    written = []
+    if src.exists():
+        for f in src.rglob("*"):
+            if f.is_file():
+                dest = part_dir / f.relative_to(src)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(f, dest)
+                written.append(str(f.relative_to(src)))
+    log.emit("llm_call", phase="build", task=task["id"], role="builder", chain="coder", model="mock",
+             prompt_tokens=1500, completion_tokens=400, latency_ms=1, attempt=attempt)
+    return True, "mock builder wrote: " + ", ".join(written)

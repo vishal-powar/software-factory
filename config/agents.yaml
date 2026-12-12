@@ -1,0 +1,71 @@
+# One entry per AI agent. Changing an agent's model, prompt or limits is a config change.
+# prompt:        file in llm/prompts/
+# model_chain:   a chain name from config/models.yaml
+# output_schema: file in llm/schemas/ (JSON Schema); the reply is validated against it
+# context:       files read into the prompt (paths relative to the factory root or the run folder)
+
+requirements:
+  prompt: requirements.md
+  model_chain: planner
+  temperature: 0.1
+  output_schema: requirements.json
+  max_retries: 2
+
+architect:
+  prompt: architect.md
+  model_chain: planner
+  temperature: 0.1
+  output_schema: blueprint.json
+  context: [stacks/catalog.yaml]
+  max_retries: 2
+
+planner:
+  prompt: planner.md
+  model_chain: planner
+  temperature: 0.1
+  output_schema: plan.json
+  max_retries: 2
+
+test_writer:
+  prompt: test_writer.md
+  model_chain: planner      # gpt-oss-120b first: the builder uses qwen first, so they do not share one model's
+                            # 8K tokens/minute (rehearsal 11 Dec: builder rate-limited right after the test writer)
+  temperature: 0.1
+  output_schema: tests.json
+  max_retries: 2
+
+builder:
+  engine: aider             # wraps the Aider CLI (milestone M1)
+  model_chain: coder
+  edit_format: diff
+  map_tokens: 1024          # Aider's repo map for our own templates
+  map_tokens_existing: 768  # was 2048, then 1024: under Groq's 8K tokens/minute a builder call must stay ~6K
+  max_output_tokens: 2000   # Aider asks for at most this many output tokens: prompt (~5K) + output stays
+                            # under Groq's free 8K tokens/minute per model (rehearsal 11 Dec: 413 "too large")
+
+fixer:
+  prompt: fixer.md
+  model_chain: coder
+  temperature: 0.1
+  max_retries: 1
+
+reviewer:                   # once per task, on the final diff (core/review.py); mode: quality.review.ai
+  prompt: reviewer.md
+  model_chain: review
+  temperature: 0.0
+  output_schema: review.json
+  max_retries: 1
+
+change_request:             # mid-run change requests (core/changes.py): one call = new criteria + extra tasks
+  prompt: change_request.md
+  model_chain: planner
+  temperature: 0.1
+  output_schema: change_request.json
+  max_retries: 2
+
+test_doctor:                # when one new test keeps failing: is the TEST wrong? (core/build_loop.py)
+  prompt: test_doctor.md
+  model_chain: planner
+  temperature: 0.0
+  output_schema: test_doctor.json
+  max_retries: 1

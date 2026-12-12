@@ -1,0 +1,1 @@
+{"type": "object", "required": ["verdict"], "properties": {"verdict": {"type": "string"}, "why": {"type": "string"}, "content": {"type": "string"}}}

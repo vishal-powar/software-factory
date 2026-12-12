@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bot the Builders · Software Factory</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234F46E5'/%3E%3Crect x='7' y='9' width='5' height='14' rx='1' fill='white'/%3E%3Crect x='14' y='13' width='5' height='10' rx='1' fill='white' opacity='.7'/%3E%3Crect x='21' y='17' width='5' height='6' rx='1' fill='white' opacity='.45'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/dashboard.css">
+<link rel="stylesheet" href="/static/theme.css">
+<script>document.documentElement.dataset.theme = localStorage.getItem('theme') || 'light';</script>
+</head>
+<body>
+
+<header class="topbar" id="topbar">
+  <div class="brand">
+    <div class="brand-mark" id="brandFallback" aria-hidden="true"><span></span><span></span><span></span></div>
+    <div>
+      <div class="brand-name" id="teamName">Bot the Builders</div>
+      <div class="brand-sub">Software Factory</div>
+    </div>
+  </div>
+
+  <div class="runbar">
+    <select id="runPicker" title="Which run to show"></select>
+    <span class="pill" id="runPill">no run</span>
+  </div>
+
+  <nav class="views" id="viewNav" aria-label="Views">
+    <button data-v="live" class="on" title="Live (key 1)">Live</button>
+    <button data-v="insights" title="Insights (key 2)">Insights</button>
+    <button data-v="trail" title="Trail (key 3)">Trail</button>
+  </nav>
+
+  <div class="actions">
+    <!-- Start run turns into Stop run while the latest run is going (see ui/README.md, rule 5) -->
+    <button class="btn btn-cta" id="btnStart" title="Start a new run">Start run</button>
+    <button class="btn btn-ghost" id="btnChange" title="Give the latest run a change request; a finished run is reopened to build it (organizer input, not an intervention)">Change request</button>
+    <button class="btn btn-ghost hidden" id="btnRestart" title="Resume the latest run from its last safe commit (counts as a human intervention)">Restart</button>
+    <span class="bar-divider" aria-hidden="true"></span>
+    <button class="btn btn-ghost icon" id="btnTheme" title="Switch to dark theme" aria-label="Switch to dark theme"></button>
+  </div>
+</header>
+
+<div class="viewing-old hidden" id="oldRunBanner">
+  Viewing an earlier run. <button class="linkbtn" id="followLatest">Follow the latest run</button>
+</div>
+
+<!-- ============================================================ LIVE -->
+<main class="view live" id="view-live">
+  <section class="card pipeline" id="pipeline"></section>
+
+  <section class="banner hidden" id="banner">
+    <div class="banner-icon">!</div>
+    <div class="banner-text"><b id="bannerTitle"></b><span id="bannerBody"></span></div>
+    <input id="bannerAnswer" placeholder="Answer the factory (it reads this on its next attempt)">
+    <button class="btn btn-primary" id="bannerSend">Send</button>
+    <button class="btn btn-ghost" id="bannerDismiss" title="Hide until the next question">Dismiss</button>
+  </section>
+
+  <section class="kpis" id="vitals" aria-label="Key numbers"></section>
+  <div class="hidden"><span id="updated"></span><div id="modelsMini"></div></div>
+
+  <section class="live-grid">
+    <div class="card col">
+      <div class="card-head"><h2>Tasks</h2><span class="muted" id="taskSummary"></span></div>
+      <div class="scroll tasks" id="tasks"></div>
+    </div>
+
+    <div class="card col">
+      <div id="now" class="now"></div>
+      <div class="card-head feed-head">
+        <h2>Activity</h2>
+        <div class="chips" id="filters">
+          <button class="chip on" data-f="important" title="Phase changes, results and problems; model calls folded in">Important</button>
+          <button class="chip" data-f="check">Gate &amp; review</button>
+          <button class="chip" data-f="problem">Problems</button>
+          <button class="chip" data-f="all">Everything</button>
+        </div>
+      </div>
+      <div class="scroll timeline" id="timeline"></div>
+      <div class="timeline-foot">
+        <label class="muted"><input type="checkbox" id="autoscroll" checked> follow new events</label>
+        <span class="muted" id="eventCount"></span>
+      </div>
+    </div>
+
+</section>
+</main>
+
+<!-- ============================================================ INSIGHTS -->
+<main class="view insights hidden" id="view-insights">
+  <section class="grid2">
+    <div class="card">
+      <div class="card-head"><h2>Tokens over time</h2><span class="legend"><i class="sw c1"></i>prompt <i class="sw c2"></i>completion <i class="sw ok"></i>gate pass <i class="sw bad"></i>gate fail</span></div>
+      <div class="chart" id="chTimeline"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Where the tokens went</h2>
+        <div class="chips" id="breakdownTabs">
+          <button class="chip on" data-b="by_station">Phase</button>
+          <button class="chip" data-b="by_role">Agent</button>
+          <button class="chip" data-b="by_task">Task</button>
+        </div>
+      </div>
+      <div class="chart" id="chBreakdown"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Time per phase</h2><span class="muted">active seconds spent in each phase</span></div>
+      <div class="chart" id="chPhaseTime"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Token efficiency</h2></div>
+      <div class="eff" id="efficiency"></div>
+    </div>
+  </section>
+  <section class="card">
+    <div class="card-head"><h2>Model health</h2><span class="muted">free models only · position in each fallback chain</span></div>
+    <div id="models"></div>
+  </section>
+</main>
+
+<!-- ============================================================ TRAIL -->
+<main class="view trail hidden" id="view-trail">
+  <section class="card">
+    <div class="tabs" id="tabs">
+      <button class="tab on" data-t="status">Status report</button>
+      <button class="tab" data-t="questions">Questions &amp; answers</button>
+      <button class="tab" data-t="git">Commits</button>
+      <button class="tab" data-t="problem">Problem &amp; analysis</button>
+      <button class="tab" data-t="history">Run history</button>
+    </div>
+    <div class="tabpane" id="tab-status">
+      <div class="row-between"><span class="muted">The exact report format the event asks for. Rewritten every 2 minutes and on every phase change.</span>
+        <button class="btn btn-ghost" id="btnCopy">Copy</button></div>
+      <pre class="box mono" id="statusText"></pre>
+      <h3 style="margin-top:16px" id="reportHead" class="hidden">Run report</h3>
+      <pre class="box mono small hidden" id="reportText"></pre>
+    </div>
+    <div class="tabpane hidden" id="tab-questions">
+      <div class="two">
+        <div>
+          <h3>From the factory</h3>
+          <pre class="box" id="questions">none</pre>
+        </div>
+        <div>
+          <h3>Your answer <span class="muted">(goes to the builder as context; it cannot edit code)</span></h3>
+          <textarea id="answer" rows="4" placeholder="e.g. invalid dates must return 400, not 422"></textarea>
+          <button class="btn btn-primary" id="btnAnswer">Send answer</button>
+          <pre class="box small" id="answers"></pre>
+        </div>
+      </div>
+    </div>
+    <div class="tabpane hidden" id="tab-git"><div id="git"></div></div>
+    <div class="tabpane hidden" id="tab-problem"><div id="problem"></div><div id="analysis" style="margin-top:16px"></div></div>
+    <div class="tabpane hidden" id="tab-history"><div id="history"></div></div>
+  </section>
+</main>
+
+<!-- Drawer -->
+<div class="scrim hidden" id="scrim"></div>
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <div class="drawer-head">
+    <div id="drawerTitle">Details</div>
+    <button class="btn btn-ghost" id="drawerClose">Close</button>
+  </div>
+  <div class="drawer-body" id="drawerBody"></div>
+</aside>
+
+<!-- Start modal -->
+<div class="modal hidden" id="startModal" role="dialog" aria-modal="true" aria-labelledby="startTitle">
+  <div class="modal-box">
+    <div class="modal-head"><h2 id="startTitle">Start a run</h2><button class="modal-x" type="button" data-close aria-label="Close" title="Close (Esc)">&times;</button></div>
+    <div class="modal-body">
+    <label for="repo">Repo folder (optional: only to change an existing codebase; leave empty to build a new app)</label>
+    <input id="repo" placeholder="leave empty for a new app, or a folder (C:\work\codebase) or git URL to change">
+    <label for="problemInput">Problem statement <span class="req">(required)</span></label>
+    <textarea id="problemInput" rows="8" placeholder="Paste the problem statement, or attach a PDF"></textarea>
+    <div class="pdf-row">
+      <button class="btn btn-ghost" type="button" id="problemPdfBtn" title="Read a typed PDF into the box above, to check before Start (0 tokens, not an intervention)">Attach PDF</button>
+      <input type="file" id="problemPdf" accept=".pdf,application/pdf" class="hidden" aria-label="Problem statement PDF">
+      <span class="muted" id="problemPdfNote">Typed PDFs only. The text appears above, to check.</span>
+    </div>
+    <details class="opts-box" open>
+      <summary>Run options <span class="muted">· part of the input, not an intervention · "Auto" lets the factory decide</span></summary>
+      <div class="opts">
+        <label>App name<input id="optAppName" placeholder="auto (e.g. leave-tracker)"></label>
+        <label>Backend<select id="optBackend"></select></label>
+        <label>Frontend<select id="optFrontend"></select></label>
+        <label>Database<select id="optDatabase">
+          <option value="auto">Auto</option><option value="sqlite">SQLite</option><option value="postgres">PostgreSQL</option>
+          <option value="mysql">MySQL</option><option value="mongodb">MongoDB</option><option value="none">None</option></select></label>
+        <label>Login<select id="optAuth">
+          <option value="auto">Auto</option><option value="oidc">Single sign-on (OIDC)</option>
+          <option value="mock">Test users (mock)</option><option value="none">None</option></select></label>
+        <label>Time budget (minutes)<input id="optMinutes" type="number" min="10" max="240" placeholder="10–240 · empty = factory default"></label>
+        <label>Tries per task<input id="optAttempts" type="number" min="1" max="5" placeholder="3"></label>
+        <label>Deadline (clock time)<input id="optDeadline" placeholder="e.g. 16:20"></label>
+        <label>Push branch at the end<select id="optPush">
+          <option value="yes">Yes (to the repo it came from)</option><option value="">No</option></select></label>
+      </div>
+    </details>
+    </div>
+    <div class="row-end modal-foot">
+      <span class="muted" id="startMsg"></span>
+      <button class="btn btn-ghost" id="startCancel">Cancel</button>
+      <button class="btn btn-cta" id="startGo">Start</button>
+    </div>
+  </div>
+</div>
+
+<!-- Change request modal -->
+<div class="modal hidden" id="changeModal" role="dialog" aria-modal="true" aria-labelledby="changeTitle">
+  <div class="modal-box">
+    <div class="modal-head"><h2 id="changeTitle">Change request</h2><button class="modal-x" type="button" data-close aria-label="Close" title="Close (Esc)">&times;</button></div>
+    <div class="modal-body">
+    <label for="changeInput">Paste the change exactly as the organizers gave it. The factory adds the new criteria and tasks before
+      its next task (a finished run is reopened). It counts as input, not as a human intervention.</label>
+    <textarea id="changeInput" rows="7" placeholder="e.g. Users must be able to filter todos by status"></textarea>
+    <div class="pdf-row">
+      <button class="btn btn-ghost" type="button" id="changePdfBtn" title="Read a typed PDF into the box above, to check before sending (0 tokens, not an intervention)">Attach PDF</button>
+      <input type="file" id="changePdf" accept=".pdf,application/pdf" class="hidden" aria-label="Change request PDF">
+      <span class="muted" id="changePdfNote">Typed PDFs only. The text appears above, to check.</span>
+    </div>
+    </div>
+    <div class="row-end modal-foot">
+      <span class="muted" id="changeMsg"></span>
+      <button class="btn btn-ghost" id="changeCancel">Cancel</button>
+      <button class="btn btn-cta" id="changeGo">Send change</button>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+<script src="/static/dashboard.js"></script>
+</body>
+</html>

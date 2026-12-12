@@ -1,0 +1,5 @@
+# pattern card: words in the task title or criteria that select it (lowercase)
+search-filter: [search, filter, "type to", find, checkbox, toggle, "show only", hide]
+form: [form, submit, validation, validate, field, "sign up", register]
+table-list: [table, list, rows, column, sort, page, pagination]
+status-badge: [badge, status, stock, label, tag, chip]

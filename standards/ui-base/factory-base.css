@@ -1,0 +1,82 @@
+/* Factory base stylesheet: added ONLY to frontends that have no styling of their own (core/ui_polish.py).
+   Styles plain semantic HTML (headings, tables, forms, buttons, lists) so a bare app looks finished, plus a few
+   classes the builder may use: .badge (+ -success/-warning/-danger/-info), .card, .toolbar, .empty-state, .muted.
+   Neutral colours on purpose: the app's own brand, if it has one later, wins. No external fonts or files. */
+:root {
+  --fb-bg: #f6f7f9; --fb-surface: #ffffff; --fb-text: #1c1f24; --fb-muted: #667085; --fb-line: #e4e7ec;
+  --fb-primary: #4f46e5; --fb-primary-ink: #ffffff; --fb-focus: rgba(79, 70, 229, .35);
+  --fb-success: #067647; --fb-success-bg: #ecfdf3; --fb-warning: #b54708; --fb-warning-bg: #fffaeb;
+  --fb-danger: #b42318; --fb-danger-bg: #fef3f2; --fb-info: #175cd3; --fb-info-bg: #eff8ff;
+  --fb-radius: 10px; --fb-shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .08);
+  color-scheme: light;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--fb-bg); color: var(--fb-text);
+  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+#root, #app, app-root, main { display: block; max-width: 1080px; margin: 0 auto; padding: 28px 20px 48px; }
+#root > main, #app > main, app-root > main { padding: 0; }
+h1, h2, h3 { line-height: 1.25; margin: 0 0 .6em; font-weight: 700; letter-spacing: -.01em; }
+h1 { font-size: 1.75rem; } h2 { font-size: 1.3rem; } h3 { font-size: 1.1rem; }
+p { margin: 0 0 1em; }
+a { color: var(--fb-primary); }
+.muted, small { color: var(--fb-muted); }
+
+/* tables: the most common data view */
+table {
+  width: 100%; border-collapse: separate; border-spacing: 0; background: var(--fb-surface);
+  border: 1px solid var(--fb-line); border-radius: var(--fb-radius); overflow: hidden; box-shadow: var(--fb-shadow);
+  margin: 0 0 1.25rem;
+}
+th, td { padding: 11px 14px; text-align: left; border-bottom: 1px solid var(--fb-line); vertical-align: middle; }
+th { background: #f9fafb; color: var(--fb-muted); font-size: .78rem; font-weight: 600; text-transform: uppercase;
+     letter-spacing: .04em; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: #fafafe; }
+
+/* forms */
+label { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; margin: 0 12px 10px 0; }
+input[type=text], input[type=search], input[type=email], input[type=number], input[type=password], input:not([type]),
+select, textarea {
+  font: inherit; color: inherit; background: var(--fb-surface); border: 1px solid var(--fb-line);
+  border-radius: 8px; padding: 9px 12px; min-width: 220px; max-width: 100%;
+  transition: border-color .15s, box-shadow .15s;
+}
+input:focus, select:focus, textarea:focus, button:focus-visible {
+  outline: none; border-color: var(--fb-primary); box-shadow: 0 0 0 3px var(--fb-focus);
+}
+input[type=checkbox], input[type=radio] { width: 16px; height: 16px; accent-color: var(--fb-primary); margin: 0; }
+form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; margin: 0 0 1.25rem; }
+
+/* buttons */
+button, .button {
+  font: inherit; font-weight: 600; cursor: pointer; border: 1px solid transparent; border-radius: 8px;
+  padding: 9px 16px; background: var(--fb-primary); color: var(--fb-primary-ink); transition: filter .15s;
+}
+button:hover { filter: brightness(1.08); }
+button:disabled { opacity: .55; cursor: not-allowed; }
+button.secondary, button[type=reset] { background: var(--fb-surface); color: var(--fb-text); border-color: var(--fb-line); }
+
+/* helper classes the builder may use */
+.badge {
+  display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: .78rem; font-weight: 600;
+  background: #f2f4f7; color: #344054; white-space: nowrap;
+}
+.badge-success { background: var(--fb-success-bg); color: var(--fb-success); }
+.badge-warning { background: var(--fb-warning-bg); color: var(--fb-warning); }
+.badge-danger { background: var(--fb-danger-bg); color: var(--fb-danger); }
+.badge-info { background: var(--fb-info-bg); color: var(--fb-info); }
+.card { background: var(--fb-surface); border: 1px solid var(--fb-line); border-radius: var(--fb-radius);
+        box-shadow: var(--fb-shadow); padding: 18px 20px; margin: 0 0 1.25rem; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 0 0 1rem; }
+.empty-state { text-align: center; color: var(--fb-muted); padding: 32px 16px; background: var(--fb-surface);
+               border: 1px dashed var(--fb-line); border-radius: var(--fb-radius); }
+[role=alert] { background: var(--fb-danger-bg); color: var(--fb-danger); border-radius: 8px; padding: 10px 14px; }
+ul, ol { padding-left: 1.25rem; }
+
+@media (max-width: 640px) {
+  th, td { padding: 9px 10px; }
+  input[type=text], input[type=search], input:not([type]), select { min-width: 0; width: 100%; }
+}

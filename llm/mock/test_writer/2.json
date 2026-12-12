@@ -1,0 +1,14 @@
+{
+ "files": [
+  {
+   "path": "tests/test_todos_2.py",
+   "content": "def test_ac_2_empty_title_is_rejected(client):\n    r = client.post(\"/todos\", json={\"title\": \"\"})\n    assert r.status_code == 422\n\n\ndef test_ac_3_lists_all_todos(client):\n    client.post(\"/todos\", json={\"title\": \"one\"})\n    client.post(\"/todos\", json={\"title\": \"two\"})\n    r = client.get(\"/todos\")\n    assert r.status_code == 200\n    assert [t[\"title\"] for t in r.json()] == [\"one\", \"two\"]\n"
+  }
+ ],
+ "held_back": [
+  {
+   "path": "tests/test_todos_extra_2.py",
+   "content": "def test_ac_2_missing_title_is_rejected(client):\n    assert client.post(\"/todos\", json={}).status_code == 422\n\n\ndef test_ac_3_empty_list_when_no_todos(client):\n    assert client.get(\"/todos\").json() == []\n"
+  }
+ ]
+}

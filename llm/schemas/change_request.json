@@ -1,0 +1,3 @@
+{"type": "object", "required": ["new_criteria", "ops"],
+ "properties": {"summary": {"type": "string"}, "new_criteria": {"type": "array"},
+  "replaced": {"type": "array"}, "ops": {"type": "array"}}}

@@ -1,0 +1,17 @@
+app_name: todo-api
+mode: new
+app_type: generic
+parts:
+- role: backend
+  stack: python-fastapi
+  db: sqlite
+auth: mock
+deploy:
+  docker: true
+  compose: true
+  push_image: false
+budgets:
+  minutes: 75
+  max_attempts: 3
+assumptions:
+- No stack named in the spec; chose python-fastapi (default backend)

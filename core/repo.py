@@ -1,0 +1,691 @@
+"""Existing-repo mode ("feature" mode): change a codebase we did not generate.
+
+Contest day: "every factory gets the same codebase and problem. Fork the repo, start your factory, hands off."
+So the factory must read an unknown repo without help. Everything here is deterministic (no model call):
+
+1. prepare()  clone the repo (URL or local folder) into workspaces/<run>/ on a new branch factory/<run>.
+              The original folder is never touched.
+2. detect()   find the project parts (a folder with package.json, pyproject.toml, pom.xml, go.mod, ...),
+              decide backend/frontend, and write a profile for each: install, lint, build, test, run commands,
+              where tests live and an example test. Same keys as stacks/<stack>/profile.yaml.
+3. summary()  a short repo summary (tree, parts, commands, README start, contributor rules) for the
+              requirements analyst, the planner and the judges (docs/repo.md).
+
+Rules that keep the gate fair on someone else's code (applied after the baseline run in build_loop):
+- lint and type checks run only on files the factory changed ({changed});
+- a check that already fails before we touch anything is switched off for this run (and logged);
+- tests that already fail at the start do not block us; only new failures and regressions do.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+TEST_RE = re.compile(r"(^|/)(tests?|__tests__)/|\.(test|spec)\.[jt]sx?$")
+SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "env", "__pycache__", "dist", "build", "target", ".next",
+             "out", "coverage", "vendor", ".idea", ".vscode", "bin", "obj", ".factory", ".pytest_cache",
+             ".mypy_cache", ".ruff_cache", ".gradle", ".tox", "site-packages", ".turbo", ".cache"}
+NOT_PARTS = {"docs", "doc", "examples", "example", "samples", "scripts", ".github", "e2e"}
+MANIFESTS = ["package.json", "pyproject.toml", "requirements.txt", "setup.py", "manage.py", "pom.xml",
+             "build.gradle", "build.gradle.kts", "go.mod"]
+FRONTEND_DEPS = ("react", "vue", "@angular/core", "svelte", "next", "nuxt", "solid-js", "preact", "vite")
+BACKEND_DEPS = ("express", "fastify", "@nestjs/core", "koa", "hapi", "@hapi/hapi")
+RULE_FILES = ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".cursorrules", "CODING_STANDARDS.md",
+              "docs/CONTRIBUTING.md", "STYLEGUIDE.md"]
+EXCLUDE = [".venv/", ".factory/", "node_modules/", "__pycache__/", ".aider*", "*.pyc", ".pytest_cache/",
+           ".ruff_cache/"]
+
+
+# Sunset UI (a design library published under a company npm scope): matched by the package name's last part,
+# so the factory never hard-codes the scope. The card names the real package found in package.json.
+SUNSET_CARD = """Sunset UI (this project uses it; full rules: standards/skills/sunset-ui.md):
+- Build screens only from Sunset components (import from "{pkg}"); no other UI kits or icon sets.
+- Never pass className, style, asChild or render to Sunset components; wrap them in your own element for spacing.
+- Layout only with Page, PageHeader, Section, Grid + GridItem (12 columns: span, spanMd, spanLg) and Stack.
+- No raw colours; status colours via var(--sunset-status-success|warning|info), var(--sunset-destructive).
+- Controlled pairs: value+onValueChange, checked+onCheckedChange, open+onOpenChange.
+- No button/a/input inside a *Trigger; no dialog inside a dialog. Charts: recharts parts inside ChartContainer.
+- Component docs are given to you as read-only files when the task needs them."""
+
+
+def sunset_package(deps) -> str | None:
+    """The Sunset UI package this project depends on ("@<scope>/sunset-ui"), or None."""
+    return next((d for d in deps if d == "sunset-ui" or d.endswith("/sunset-ui")), None)
+
+
+def sunset_docs(part_dir: Path, text: str, pkg: str, limit: int = 4) -> list[str]:
+    """Sunset component docs (shipped in the package) for the components a task mentions, plus the layout ones.
+    Paths relative to part_dir, for Aider's --read. Empty when the package is not installed."""
+    d = Path(part_dir) / "node_modules" / Path(pkg) / "agents" / "components"
+    if not d.exists():
+        return []
+    docs = {p.stem.lower(): p for p in d.glob("*.md")}
+    low = text.lower()
+    picked = [p for name, p in docs.items() if re.search(rf"\b{re.escape(name)}s?\b", low)]
+    for name in ("page", "grid", "stack"):                 # layout is needed on every screen
+        if name in docs and docs[name] not in picked:
+            picked.append(docs[name])
+    return [p.relative_to(part_dir).as_posix() for p in picked[:limit]]
+
+
+UI_SKILLS = Path(__file__).resolve().parent.parent / "standards" / "skills" / "ui"
+
+
+def ui_skills(profile: dict, task_text: str = "", max_patterns: int = 2) -> str:
+    """UI cards for a frontend task: quality checklist + its framework + up to 2 patterns its text mentions.
+    Small on purpose (standards/skills/ui/README.md): they go with every builder and test-writer call."""
+    import yaml
+    if not UI_SKILLS.exists():
+        return ""
+    org = Path(__file__).resolve().parent.parent / "organizers" / "skills" / "frontend.md"
+    fw = str(profile.get("framework", "")).lower()
+    card = {"react": "react", "next": "react", "@angular/core": "angular", "angular": "angular", "vue": "vue"}
+    parts = [(UI_SKILLS / "quality.md").read_text(encoding="utf-8").strip()]
+    name = next((v for k, v in card.items() if k in fw), None)
+    if name and (UI_SKILLS / f"{name}.md").exists():
+        parts.append((UI_SKILLS / f"{name}.md").read_text(encoding="utf-8").strip())
+    idx = UI_SKILLS / "patterns" / "index.yaml"
+    if idx.exists() and task_text:
+        low = task_text.lower()
+        scored = []
+        for pat, words in (yaml.safe_load(idx.read_text(encoding="utf-8")) or {}).items():
+            hits = sum(1 for w in words if w in low)
+            if hits and (UI_SKILLS / "patterns" / f"{pat}.md").exists():
+                scored.append((-hits, pat))
+        for _, pat in sorted(scored)[:max_patterns]:
+            parts.append((UI_SKILLS / "patterns" / f"{pat}.md").read_text(encoding="utf-8").strip())
+    if org.exists() and org.read_text(encoding="utf-8").strip() and not org.read_text(encoding="utf-8").startswith("<!--"):
+        parts.append("Organizers' UI guidelines:\n" + org.read_text(encoding="utf-8").strip())
+    return "\n\n".join(parts)
+
+
+def is_url(source: str) -> bool:
+    return bool(re.match(r"^(https?://|git@|ssh://)", source.strip()))
+
+
+# ------------------------------------------------------------------ 1. workspace
+def prepare(source: str, ws: Path, run_id: str) -> dict:
+    """Clone `source` into ws on branch factory/<run_id>. Returns facts for the event log."""
+    ws = Path(ws)
+    if (ws / ".git").exists():                                   # resumed run: already prepared
+        return {"reused": True}
+    ws.parent.mkdir(parents=True, exist_ok=True)
+    if is_url(source):
+        _run(["git", "clone", "-q", source, str(ws)], ws.parent, 900)
+        how = "cloned from URL"
+    else:
+        src = Path(source).expanduser().resolve()
+        if not src.exists():
+            raise RuntimeError(f"repo folder not found: {src}")
+        if (src / ".git").exists():
+            _run(["git", "clone", "-q", "--no-hardlinks", str(src), str(ws)], ws.parent, 900)
+            how = "cloned from local folder"
+        else:                                                    # a plain folder: copy and start a repo
+            shutil.copytree(src, ws, ignore=shutil.ignore_patterns(*SKIP_DIRS))
+            _run(["git", "init", "-q", "-b", "main"], ws)
+            _git_commit(ws, "chore: import existing code")
+            how = "copied (the folder had no git history)"
+    excl = ws / ".git" / "info" / "exclude"                      # keep our files out of THEIR .gitignore
+    excl.parent.mkdir(parents=True, exist_ok=True)
+    with open(excl, "a", encoding="utf-8") as f:
+        f.write("\n# software factory\n" + "\n".join(EXCLUDE) + "\n")
+    branch = f"factory/{run_id}"
+    _run(["git", "checkout", "-q", "-b", branch], ws)
+    base = _run(["git", "rev-parse", "--short", "HEAD"], ws).strip()
+    return {"how": how, "branch": branch, "base": base}
+
+
+def _git_commit(ws: Path, msg: str) -> None:
+    _run(["git", "add", "-A"], ws)
+    _run(["git", "-c", "user.name=Software Factory", "-c", "user.email=factory@users.noreply.github.com",
+          "commit", "-q", "--allow-empty", "-m", msg], ws)
+
+
+def _run(cmd: list[str], cwd: Path, timeout: int = 120) -> str:
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       timeout=timeout, check=False)
+    if p.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd[:3])} failed: {(p.stderr or p.stdout)[-500:]}")
+    return p.stdout
+
+
+# ------------------------------------------------------------------ 2. detection
+def walk(root: Path, max_depth: int = 6):
+    """Files under root, skipping dependency/build folders. Yields paths relative to root (posix)."""
+    root = Path(root)
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel = Path(dirpath).relative_to(root)
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")
+                             or d in (".github",))
+        if len(rel.parts) >= max_depth:
+            dirnames[:] = []
+        for f in sorted(filenames):
+            yield (rel / f).as_posix()
+
+
+def _manifest_dirs(ws: Path) -> list[str]:
+    found: dict[str, list[str]] = {}
+    for f in walk(ws, max_depth=3):
+        p = Path(f)
+        if p.name in MANIFESTS or p.suffix in (".csproj",):
+            d = p.parent.as_posix()
+            if d != "." and p.parts[0].lower() in NOT_PARTS:
+                continue
+            found.setdefault(d, []).append(p.name)
+    dirs = sorted(found, key=lambda d: (d.count("/"), d))
+    keep = []
+    for d in dirs:
+        eco = _ecosystem(ws / d)
+        # a root (or parent) folder of the same ecosystem that only wraps sub-projects is not a part itself
+        children = [c for c in dirs if c != d and (d == "." or c.startswith(d + "/")) and _ecosystem(ws / c) == eco]
+        if children and not _has_own_code(ws / d, eco):
+            continue
+        if any(k != "." and d.startswith(k + "/") and _ecosystem(ws / k) == eco for k in keep):
+            continue                                             # nested inside a kept part of the same kind
+        keep.append(d)
+    return keep[:3]
+
+
+def _has_own_code(d: Path, eco: str) -> bool:
+    if eco == "node":
+        pkg = _pkg(d)
+        return bool(pkg.get("dependencies")) and not pkg.get("workspaces")
+    if eco == "python":
+        return any((d / x).exists() for x in ("manage.py", "app", "src", "main.py"))
+    return True
+
+
+def _ecosystem(d: Path) -> str:
+    if (d / "package.json").exists():
+        return "node"
+    if any((d / f).exists() for f in ("pyproject.toml", "requirements.txt", "setup.py", "manage.py")):
+        return "python"
+    if (d / "pom.xml").exists():
+        return "maven"
+    if (d / "build.gradle").exists() or (d / "build.gradle.kts").exists():
+        return "gradle"
+    if (d / "go.mod").exists():
+        return "go"
+    if list(d.glob("*.csproj")):
+        return "dotnet"
+    return "unknown"
+
+
+def _pkg(d: Path) -> dict:
+    try:
+        return json.loads((d / "package.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _deps(pkg: dict) -> set[str]:
+    return set(pkg.get("dependencies") or {}) | set(pkg.get("devDependencies") or {})
+
+
+def detect(ws: Path) -> list[dict]:
+    """Returns [{"role", "dir", "ecosystem", "profile"}] for up to 3 parts."""
+    ws = Path(ws)
+    parts, used = [], set()
+    for d in _manifest_dirs(ws) or ["."]:
+        pdir = ws / d
+        eco = _ecosystem(pdir)
+        prof = {"python": _python, "node": _node, "maven": _maven, "gradle": _gradle, "go": _go,
+                "dotnet": _dotnet}.get(eco, _unknown)(pdir)
+        role = prof.pop("_role", "backend")
+        if role in used:
+            role = "worker" if "worker" not in used else "cli"
+        used.add(role)
+        prof.update(name=f"existing-{eco}", ecosystem=eco, dir=d, existing=True)
+        prof.setdefault("port", 8000)
+        prof["example_test"] = prof.get("example_test") or _example_test(pdir, prof)
+        prof["new_test"] = _new_test_pattern(prof)
+        parts.append({"role": role, "dir": d, "ecosystem": eco, "profile": prof})
+    return parts
+
+
+def _first(d: Path, names: list[str]) -> str | None:
+    return next((n for n in names if (d / n).exists()), None)
+
+
+def _python(d: Path) -> dict:
+    text = "\n".join((d / f).read_text(encoding="utf-8", errors="replace")
+                     for f in ("pyproject.toml", "setup.cfg") if (d / f).exists())
+    reqs = [f for f in ("requirements.txt", "requirements-dev.txt", "dev-requirements.txt",
+                        "requirements/dev.txt", "requirements/base.txt", "requirements-test.txt") if (d / f).exists()]
+    install = "{python} -m pip install -q " + " ".join(f"-r {r}" for r in reqs)
+    if not reqs and ((d / "pyproject.toml").exists() or (d / "setup.py").exists()):
+        extras = [e for e in ("dev", "test", "tests") if re.search(rf"^\s*{e}\s*=", text, re.M)]
+        install += f'-e ".[{",".join(extras)}]"' if extras else "-e ."
+    install += " pytest ruff"                                 # our gate needs them, whatever the project uses
+    own_ruff = (d / "ruff.toml").exists() or (d / ".ruff.toml").exists() or "[tool.ruff" in text
+    select = "" if own_ruff else " --select E9,F63,F7,F82"      # their rules, or only real errors
+    test_dir = _first(d, ["tests", "test"]) or "tests"
+    django = (d / "manage.py").exists()
+    pytest_cfg = (d / "pytest.ini").exists() or "[tool.pytest" in text or (d / "conftest.py").exists() \
+        or any((d / t / "conftest.py").exists() for t in ("tests", "test"))
+    prof = {"venv": True, "install": install,
+            "lint": f"{{python}} -m ruff check{select} {{changed_py}}",
+            "check_tests_lint": "{python} -m ruff check --select E9,F63,F7,F82 {files}",
+            "check_tests_collect": "{python} -m pytest -q --collect-only {files}",
+            "build": '{python} -m compileall -q -x "(\\.venv|node_modules|\\.git)" .',
+            "test": "{python} -m pytest -q -p no:cacheprovider --junitxml=.factory/junit.xml",
+            "test_one": "{python} -m pytest -q -p no:cacheprovider --junitxml=.factory/junit.xml {files}",
+            "test_dir": test_dir, "lang": "python", "test_framework": "pytest", "test_ext": ".py"}
+    if django and not pytest_cfg:
+        prof.update(test="{python} manage.py test", test_one="{python} manage.py test", results="exit",
+                    test_framework="Django test runner (unittest)", check_tests_collect=None)
+    run, health, framework = _python_run(d)
+    prof.update(run_local=run, health=health, framework=framework, health_any=True)
+    if framework == "FastAPI":
+        prof["docs"] = "/docs"                                  # FastAPI's built-in API docs page
+    if django:
+        prof.update(framework="Django", run_local="{python} manage.py runserver 127.0.0.1:{port} --noreload",
+                    health="/")
+    return prof
+
+
+def _python_run(d: Path) -> tuple[str | None, str, str]:
+    for f in walk(d, max_depth=4):
+        if not f.endswith(".py") or "/test" in "/" + f:
+            continue
+        try:
+            src = (d / f).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m = re.search(r"^(\w+)\s*=\s*(FastAPI|Flask)\(", src, re.M)
+        if not m:
+            continue
+        app_dir, mod = "", f[:-3].replace("/", ".")
+        if f.startswith("src/"):
+            app_dir, mod = " --app-dir src", mod[4:]
+        health = "/health" if re.search(r"""["']/health["']""", src) else ("/docs" if m.group(2) == "FastAPI" else "/")
+        if m.group(2) == "FastAPI":
+            return (f"{{python}} -m uvicorn {mod}:{m.group(1)}{app_dir} --host 127.0.0.1 --port {{port}}",
+                    health, "FastAPI")
+        return f"{{python}} -m flask --app {mod}:{m.group(1)} run --port {{port}}", health, "Flask"
+    return None, "/", "Python"
+
+
+def _node(d: Path) -> dict:
+    pkg = _pkg(d)
+    deps, scripts = _deps(pkg), pkg.get("scripts") or {}
+    pm = "pnpm" if (d / "pnpm-lock.yaml").exists() else "yarn" if (d / "yarn.lock").exists() else "npm"
+    # pnpm / yarn may not be installed on this machine: npx fetches them (no global install needed)
+    pnpm = "pnpm" if shutil.which("pnpm") else "npx -y pnpm"
+    yarn = "yarn" if shutil.which("yarn") else "npx -y yarn"
+    install = {"pnpm": f"{pnpm} install --frozen-lockfile=false", "yarn": f"{yarn} install --non-interactive",
+               "npm": "npm ci --no-audit --no-fund || npm install --no-audit --no-fund"
+               if (d / "package-lock.json").exists() else "npm install --no-audit --no-fund"}[pm]
+    # npm ci fails when package.json and the lockfile disagree: fall back to npm install instead of losing the part
+    run_script = {"pnpm": f"{pnpm} run", "yarn": f"{yarn} run"}.get(pm, "npm run")
+    frontend = any(x in deps for x in FRONTEND_DEPS) and not any(x in deps for x in BACKEND_DEPS)
+    ts = (d / "tsconfig.json").exists()
+    prof: dict = {"_role": "frontend" if frontend else "backend", "lang": "TypeScript" if ts else "JavaScript",
+                  "test_ext": ".test.ts" if ts else ".test.js", "health": "/", "health_any": True,
+                  "framework": next((x for x in ("next", "@nestjs/core", "express", "fastify", "react", "vue",
+                                                 "@angular/core", "svelte", "koa") if x in deps), "Node.js")}
+    angular = "@angular/core" in deps
+    if angular:
+        # the Angular CLI runs the tests (Karma in a headless Chrome, or Vitest via the unit-test builder in
+        # Angular 21+); never watch mode, or the gate would hang. No per-test report: whole-suite results.
+        browsers = " --browsers=ChromeHeadless" if any(x.startswith("karma") for x in deps) else ""
+        prof.update(test=f"npx ng test --watch=false{browsers}",
+                    test_one=f"npx ng test --watch=false{browsers} {{include_files}}", results="exit",
+                    test_framework="Angular CLI (ng test" + (", Karma)" if browsers else ")"),
+                    framework="Angular", run_local="npx ng serve --port {port} --host 127.0.0.1",
+                    start_seconds=150, port=4200, _role="frontend")
+        if not browsers and "vitest" in deps:
+            # Angular 21+ runs Vitest through `ng test`, which writes a JUnit report (file::test ids), so the gate
+            # gets per-test results like any Vitest project (checked 12 Dec on Angular 22)
+            rep = " --reporters=default --reporters=junit --output-file=.factory/junit.xml"
+            prof.update(test=f"npx ng test --watch=false{rep}",
+                        test_one=f"npx ng test --watch=false {{include_files}}{rep}", results="junit",
+                        test_framework="Angular CLI (ng test, Vitest)")
+    elif "vitest" in deps:
+        prof.update(test="npx vitest run --reporter=default --reporter=junit --outputFile.junit=.factory/junit.xml",
+                    test_one="npx vitest run --reporter=default --reporter=junit "
+                             "--outputFile.junit=.factory/junit.xml {files}", test_framework="vitest")
+    elif "jest" in deps or "jest" in scripts.get("test", ""):
+        # brackets matter: Windows' cmd reads "a || b && c" as "a || (b && c)", so after a successful npm ci the
+        # report plugin was never installed and the tests looked broken (rehearsal 11 Dec, backend switched off)
+        reporter = "jest-junit"
+        if pm == "npm":
+            install = f"({install}) && npm install --no-save --no-audit --no-fund jest-junit"
+        else:
+            # never npm-install into a pnpm/yarn project (it rewrites their node_modules): the report plugin goes to
+            # the factory's own tools folder and Jest loads it by path
+            tools = (Path(__file__).resolve().parent.parent / ".tools").as_posix()
+            install = f'({install}) && npm install --prefix "{tools}" --no-save --no-audit --no-fund jest-junit'
+            reporter = f'"{tools}/node_modules/jest-junit"'
+        env = {"JEST_JUNIT_OUTPUT_DIR": ".factory", "JEST_JUNIT_OUTPUT_NAME": "junit.xml",
+               "JEST_JUNIT_CLASSNAME": "{filepath}", "JEST_JUNIT_TITLE": "{title}"}
+        # keep what the project's own test script passes to Jest: a config file, and ESM support
+        script = scripts.get("test", "")
+        cfg = re.search(r"(?:--config[= ]|-c )(\S+)", script)
+        extra = f" --config {cfg.group(1)}" if cfg else ""
+        if "--experimental-vm-modules" in script or (pkg.get("type") == "module" and not ts):
+            env["NODE_OPTIONS"] = "--experimental-vm-modules"
+        prof.update(test=f"npx jest --ci{extra} --reporters=default --reporters={reporter}",
+                    test_one=f"npx jest --ci{extra} {{files}} --reporters=default --reporters={reporter}",
+                    # files first: --reporters takes several values and would swallow them
+                    env=env, test_framework="jest")
+    elif scripts.get("test") and "no test specified" not in scripts["test"]:
+        prof.update(test=f"{run_script} test", test_one=f"{run_script} test", results="exit",
+                    test_framework=f"`{scripts['test']}`")
+    if "eslint" in deps:
+        prof["lint"] = "npx eslint {changed_js}"
+    if angular:
+        prof["build"] = "npx ng build"
+    elif scripts.get("build"):
+        prof["build"] = f"{run_script} build"
+    elif ts:
+        prof["build"] = "npx tsc --noEmit"
+    if angular:
+        pass                                                  # set above
+    elif prof["framework"] == "next":
+        prof["run_local"] = "npx next dev -p {port}"
+    elif "vite" in deps and frontend:
+        prof["run_local"] = "npx vite --port {port} --strictPort --host 127.0.0.1"
+    elif scripts.get("start"):
+        prof["run_local"] = f"{run_script} start"
+    elif scripts.get("dev"):
+        prof["run_local"] = f"{run_script} dev"
+    if not frontend and not angular:
+        for f in walk(d, max_depth=4):                   # a /health route makes the "backend ✓" link meaningful
+            if f.endswith((".js", ".ts", ".mjs", ".cjs")) and not TEST_RE.search(f):
+                try:
+                    if re.search(r"""['"`]/health['"`]""", (d / f).read_text(encoding="utf-8", errors="replace")):
+                        prof["health"] = "/health"
+                        break
+                except OSError:
+                    pass
+    # what tests may import: a test that imports a missing library cannot even load (rehearsal 11 Dec:
+    # @testing-library/user-event was not installed; 3 attempts wasted on code that was fine)
+    prof["test_libs"] = sorted(x for x in _deps(pkg) if re.search(
+        r"jest|vitest|mocha|chai|jasmine|karma|supertest|testing-library|msw|nock|sinon|playwright|cypress|jsdom|"
+        r"happy-dom|enzyme", x))
+    if sunset_package(deps):
+        prof["ui_kit"] = "sunset"                            # rules card + the package's component docs
+        prof["ui_kit_pkg"] = sunset_package(deps)
+    prof["install"] = install
+    prof.setdefault("port", 5173 if "vite" in deps else 3000)
+    return prof
+
+
+def _wrapper(d: Path, name: str, fallback: str) -> str:
+    if os.name == "nt" and (d / f"{name}.cmd").exists():
+        return f"{name}.cmd"
+    if os.name == "nt" and (d / f"{name}.bat").exists():
+        return f"{name}.bat"
+    return f"./{name}" if (d / name).exists() else fallback
+
+
+def _maven(d: Path) -> dict:
+    mvn = _wrapper(d, "mvnw", "mvn")
+    pom = (d / "pom.xml").read_text(encoding="utf-8", errors="replace")
+    prof = {"lang": "Java", "install": f"{mvn} -q -B -DskipTests compile", "build": f"{mvn} -q -B -DskipTests package",
+            "test": f"{mvn} -q -B test", "test_one": f"{mvn} -q -B test", "junit": "target/surefire-reports/*.xml",
+            "check_tests_collect": f"{mvn} -q -B test-compile", "test_framework": "JUnit (Maven)",
+            "test_ext": ".java", "held_back": False, "health": "/", "health_any": True, "port": 8080,
+            "start_seconds": 150}
+    if "spring-boot" in pom:
+        prof.update(framework="Spring Boot",
+                    run_local=f"{mvn} -q spring-boot:run -Dspring-boot.run.arguments=--server.port={{port}}")
+    return prof
+
+
+def _gradle(d: Path) -> dict:
+    gw = _wrapper(d, "gradlew", "gradle")
+    return {"lang": "Java/Kotlin", "install": f"{gw} -q compileJava", "build": f"{gw} -q assemble",
+            "test": f"{gw} -q test", "test_one": f"{gw} -q test", "junit": "build/test-results/test/*.xml",
+            "check_tests_collect": f"{gw} -q compileTestJava", "test_framework": "JUnit (Gradle)",
+            "test_ext": ".java", "held_back": False, "health": "/", "health_any": True, "port": 8080,
+            "start_seconds": 150, "run_local": f"{gw} -q bootRun --args=--server.port={{port}}"}
+
+
+def _go(d: Path) -> dict:
+    return {"lang": "Go", "install": "go mod download", "build": "go build ./...", "lint": "go vet ./...",
+            "test": "go test ./...", "test_one": "go test ./...", "results": "exit", "test_framework": "go test",
+            "test_ext": "_test.go", "held_back": False, "run_local": "go run .", "health": "/", "health_any": True,
+            "port": 8080}
+
+
+def _dotnet(d: Path) -> dict:
+    return {"lang": "C#", "install": "dotnet restore", "build": "dotnet build --no-restore -v q",
+            "test": "dotnet test", "test_one": "dotnet test", "results": "exit", "test_framework": "dotnet test",
+            "test_ext": ".cs", "held_back": False, "run_local": "dotnet run --urls http://127.0.0.1:{port}",
+            "health": "/", "health_any": True, "port": 5000}
+
+
+def _unknown(d: Path) -> dict:
+    mk = (d / "Makefile").read_text(encoding="utf-8", errors="replace") if (d / "Makefile").exists() else ""
+    prof = {"lang": "unknown", "results": "exit", "health": "/", "health_any": True}
+    if re.search(r"^test:", mk, re.M):
+        prof.update(test="make test", test_one="make test", test_framework="make test")
+    if re.search(r"^build:", mk, re.M):
+        prof["build"] = "make build"
+    return prof
+
+
+def _example_test(d: Path, prof: dict) -> str | None:
+    """A real test from the project, small but not trivial: the test writer copies its style."""
+    pats = {"python": r"(^|/)(test_[^/]*|[^/]*_test)\.py$", "Java": r"Test[^/]*\.java$|[^/]*Test\.java$",
+            "Go": r"_test\.go$", "C#": r"Tests?\.cs$"}
+    pat = pats.get(prof.get("lang", ""), r"\.(test|spec)\.[jt]sx?$" if prof.get("lang") in
+                   ("TypeScript", "JavaScript") else r"$^")
+    best = None
+    for f in walk(d, max_depth=6):
+        if re.search(pat, f) and "_heldback" not in f:
+            size = (d / f).stat().st_size
+            score = abs(size - 1500)                             # ~1.5 KB: a real test, cheap in tokens
+            if best is None or score < best[0]:
+                best = (score, f)
+    return best[1] if best else None
+
+
+def _new_test_pattern(prof: dict) -> str | None:
+    """Where the factory writes new tests: next to the project's own tests, named after the task."""
+    if not prof.get("test"):
+        return None
+    ex, ext = prof.get("example_test"), prof.get("test_ext", ".py")
+    folder = Path(ex).parent.as_posix() if ex else prof.get("test_dir", "tests")
+    folder = "" if folder == "." else folder + "/"
+    if ext == ".py":
+        return f"{folder}test_task_{{id}}{{n}}.py"
+    if ext == ".java":
+        return f"{folder}Task{{id}}{{n}}Test.java"
+    if ext == "_test.go":
+        return f"{folder}task_{{id}}{{n}}_test.go"
+    m = re.search(r"(\.(test|spec)\.[cm]?[jt]sx?)$", ex or "")
+    if m:
+        ext = m.group(1)                                     # same kind of file as the project's own tests
+    return f"{folder}task_{{id}}{{n}}{ext}"
+
+
+# ------------------------------------------------------------------ 3. summary + conventions
+ASSETS = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".woff", ".woff2", ".ttf", ".eot", ".map",
+          ".lock", ".min.js", ".min.css", ".pdf", ".zip", ".mp4", ".mp3")
+
+
+def tree(d: Path, limit: int = 120) -> str:
+    files = [f for f in walk(d, max_depth=5) if not f.lower().endswith(ASSETS) and not f.endswith("-lock.json")]
+    shown = files[:limit]
+    more = f"\n... and {len(files) - limit} more files" if len(files) > limit else ""
+    return "\n".join(shown) + more
+
+
+def rules_text(ws: Path, limit: int = 1500) -> str:
+    """The project's own contributor rules (AGENTS.md, CONTRIBUTING.md, ...), if it has any."""
+    for name in RULE_FILES:
+        p = Path(ws) / name
+        if p.exists():
+            return f"From {name}:\n" + p.read_text(encoding="utf-8", errors="replace")[:limit]
+    return ""
+
+
+def readme(ws: Path, limit: int = 1200) -> str:
+    p = next((Path(ws) / n for n in ("README.md", "README.rst", "README.txt", "README") if (Path(ws) / n).exists()),
+             None)
+    return p.read_text(encoding="utf-8", errors="replace")[:limit] if p else ""
+
+
+def summary(ws: Path, parts: list[dict], facts: dict) -> str:
+    lines = ["# Existing codebase", "",
+             f"- Branch: `{facts.get('branch', '?')}` from `{facts.get('base', '?')}` ({facts.get('how', 'reused')})",
+             "", "## Parts", ""]
+    for p in parts:
+        pr = p["profile"]
+        lines += [f"### {p['role']}: `{p['dir']}` ({pr.get('lang')}, {pr.get('framework', '-')})", "",
+                  "| Step | Command |", "| --- | --- |"]
+        for k in ("install", "lint", "build", "test", "run_local"):
+            if pr.get(k):
+                lines.append(f"| {k} | `{pr[k]}` |")
+        lines += ["", f"Tests: {pr.get('test_framework', 'none found')}; example `{pr.get('example_test')}`; "
+                      f"new tests go to `{pr.get('new_test')}`", ""]
+    r = rules_text(ws)
+    if r:
+        lines += ["## Project rules", "", r, ""]
+    rd = readme(ws)
+    if rd:
+        lines += ["## README (start)", "", rd, ""]
+    lines += ["## Files", "", "```", tree(ws), "```"]
+    return "\n".join(lines)
+
+
+def context_for_agents(ws: Path, parts: list[dict]) -> str:
+    """Short context for the requirements analyst and the planner (kept small: tokens are time)."""
+    out = ["This is an EXISTING codebase. Plan changes to it; do not rebuild what exists.",
+           "Existing behaviour and existing tests must keep working."]
+    for p in parts:
+        pr = p["profile"]
+        out.append(f"Part '{p['role']}' in folder '{p['dir']}': {pr.get('lang')} / {pr.get('framework', '-')}; "
+                   f"tests: {pr.get('test_framework', 'none')}. Task file paths are relative to this folder.")
+    rd = readme(ws, 600)
+    if rd:
+        out += ["README (start):", rd]
+    out += ["Files:", tree(ws, 150)]           # code files only (no images/fonts/lockfiles)
+    return "\n".join(out)
+
+
+def conventions(ws: Path, part: dict, task_text: str = "") -> str:
+    """The builder's and test writer's rules card for an existing project (under ~1.2K characters + rules)."""
+    pr = part["profile"]
+    lines = [f"- Existing {pr.get('lang')} project ({pr.get('framework', '-')}) in folder '{part['dir']}'. "
+             "Follow the patterns, naming and folder layout already used; extend existing modules instead of "
+             "adding parallel versions. Read related files before editing.",
+             "- Keep every existing feature and test working. Do not reformat code you do not change.",
+             "- Do not add or upgrade dependencies unless the task cannot be done without them; never edit lockfiles.",
+             f"- Tests: {pr.get('test_framework', 'none')}. Copy the example test's imports, fixtures and style."]
+    if pr.get("new_test"):
+        lines.append(f"- New test files are created by the factory at {pr['new_test']} (file name decided for you).")
+    if pr.get("test_libs"):
+        lines.append("- Test libraries installed in this project (import ONLY these, add none): "
+                     + ", ".join(pr["test_libs"]) + ".")
+        if not any("jest-dom" in x for x in pr["test_libs"]) and pr.get("lang") != "Python":
+            lines.append("- @testing-library/jest-dom is NOT installed: do not use toBeInTheDocument, toBeChecked, "
+                         "toHaveTextContent, toBeDisabled or other jest-dom matchers; use plain assertions "
+                         "(toBeTruthy, toBeNull, expect(el.checked).toBe(true), expect(el.textContent).toContain(x)).")
+    if pr.get("lang") == "Java":
+        lines.append("- In Java test files the public class name must match the file name exactly.")
+    if pr.get("framework") == "Angular":
+        lines.append("- Angular: follow the existing module/standalone style, put logic in services, use the "
+                     "existing routing; new tests are *.spec.ts using TestBed like the example.")
+    if pr.get("ui_kit") == "sunset":
+        lines += ["", SUNSET_CARD.replace("{pkg}", pr.get("ui_kit_pkg") or "sunset-ui")]
+    if pr.get("base_styles"):
+        from core.ui_polish import CARD
+        lines.append(CARD)
+    if part.get("role") == "frontend":
+        ui = ui_skills(pr, task_text)
+        if ui:
+            lines += ["", ui]
+    r = rules_text(ws, 1000)
+    if r:
+        lines += ["", "Project rules:", r]
+    return "\n".join(lines)
+
+
+
+# --- reference files for the builder (rehearsal 12 Dec, run e96e) -----------------------------------------------
+# The builder only sees the task's files. A new app/routes/loans.py was written with FastAPI's HTTPException
+# (errors nested under "detail") because the project's own AppError (top-level {code, message}) was in a file it never
+# saw: 6 tests failed on every try. Now it may READ (not edit) the files that show the project's patterns.
+_PY_IMPORT = re.compile(r"^\s*(?:from\s+([\w.]+)\s+import\s+([\w, ]+)|import\s+([\w.]+))", re.M)
+_JS_IMPORT = re.compile(r"""(?:require\(\s*|from\s+)['"](\.{1,2}/[^'"]+)['"]""")
+
+
+def _py_module_file(pdir: Path, mod: str) -> str | None:
+    base = mod.replace(".", "/")
+    for cand in (base + ".py", base + "/__init__.py"):
+        if (pdir / cand).is_file():
+            return cand
+    return None
+
+
+def _imports_of(pdir: Path, rel: str) -> list[str]:
+    try:
+        text = (pdir / rel).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    out: list[str] = []
+    if rel.endswith(".py"):
+        for m in _PY_IMPORT.finditer(text):
+            if m.group(1):
+                f = _py_module_file(pdir, m.group(1))
+                if f and f.endswith("__init__.py"):          # from app.routes import books -> app/routes/books.py
+                    f = next((g for n in m.group(2).split(",") if (g := _py_module_file(pdir, m.group(1) + "."
+                                                                                           + n.strip()))), f)
+                if f:
+                    out.append(f)
+            elif m.group(3) and (f := _py_module_file(pdir, m.group(3))):
+                out.append(f)
+    elif re.search(r"\.[cm]?[jt]sx?$", rel):
+        for m in _JS_IMPORT.finditer(text):
+            target = (Path(rel).parent / m.group(1)).as_posix()
+            parts: list[str] = []
+            for seg in target.split("/"):
+                parts = parts[:-1] if seg == ".." else parts + ([seg] if seg not in (".", "") else [])
+            t = "/".join(parts)
+            for cand in (t, t + ".js", t + ".ts", t + ".jsx", t + ".tsx", t + "/index.js", t + "/index.ts"):
+                if (pdir / cand).is_file():
+                    out.append(cand)
+                    break
+    return out
+
+
+def reference_files(pdir: Path, task_files: list[str], limit: int = 4, max_bytes: int = 6000,
+                    total_bytes: int = 8000) -> list[str]:
+    """Read-only files that show the project's own patterns to the builder: for a NEW file, one existing sibling of
+    the same kind (app/routes/books.py for app/routes/loans.py); then the local modules the task's existing files
+    import (one level: error helpers, models, store). Small files only, never tests, never the task's own files."""
+    own = set(task_files)
+    picked: list[str] = []
+
+    def add(f: str) -> None:
+        # total capped: Groq's free tier counts the whole request against 8K tokens a minute, and a request larger
+        # than that is refused outright ("Request too large"), costing a model fallback each time
+        size = sum((pdir / x).stat().st_size for x in picked)
+        if (f not in own and f not in picked and len(picked) < limit and not re.search(
+                r"(^|/)(tests?|__tests__|spec)/|\.(test|spec)\.|(^|/)test_[^/]*$|conftest\.py$", f)
+                and (pdir / f).is_file() and (pdir / f).stat().st_size <= max_bytes
+                and size + (pdir / f).stat().st_size <= total_bytes):
+            picked.append(f)
+    for f in task_files:                                  # new files first: their sibling is the best example
+        p = pdir / f
+        if not p.exists() and p.parent.is_dir() and p.suffix:
+            sib = sorted(x for x in p.parent.iterdir() if x.is_file() and x.suffix == p.suffix
+                         and x.name not in ("__init__.py", "index.js", "index.ts") and not x.name.startswith("test"))
+            if sib:
+                add(sib[0].relative_to(pdir).as_posix())
+    for f in task_files:
+        if (pdir / f).is_file():
+            for g in _imports_of(pdir, f):
+                add(g)
+    for f in list(picked):                                # the sibling's own imports (e.g. app/errors.py)
+        for g in _imports_of(pdir, f):
+            add(g)
+    return picked

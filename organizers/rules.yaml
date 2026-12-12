@@ -1,0 +1,9 @@
+# The organizers' checkable rules, added on top of standards/rules.yaml (same format; see that file's header).
+# Empty list = none yet. Example (remove the leading "# " to use it):
+# - id: ORG-01
+#   rule: No `any` type in TypeScript
+#   severity: major                 # blocker sends the code back to the builder; major/minor are reported
+#   applies_to: ["**/*.ts", "**/*.tsx"]
+#   skip_tests: true
+#   check: {type: regex, pattern: ":\\s*any\\b"}
+[]

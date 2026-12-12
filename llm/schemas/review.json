@@ -1,0 +1,2 @@
+{"type": "object", "required": ["approve"],
+ "properties": {"approve": {"type": "boolean"}, "findings": {"type": "array"}}}

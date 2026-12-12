@@ -1,0 +1,9 @@
+# Factory core + Control API. Aider is installed separately (see setup scripts).
+fastapi>=0.115
+uvicorn[standard]>=0.30
+httpx>=0.27
+pydantic>=2.7
+PyYAML>=6.0
+python-dotenv>=1.0
+pytest>=8.0
+pypdf>=5.0          # problem statements and change requests given as PDF

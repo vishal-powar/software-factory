@@ -1,0 +1,24 @@
+# Copy to config/contest.yaml on contest morning. Merged ON TOP of factory.yaml, agents.yaml and models.yaml:
+# only write what changes. Keys never go here: they go in .env.
+
+models:
+  providers:
+    event:                                    # the organizers' OpenAI-compatible endpoint
+      base_url: https://REPLACE.example.com/v1
+      key_env: EVENT_API_KEY                  # put EVENT_API_KEY=... in .env
+  chains:                                     # order = first choice first; keep 2-3 models per chain
+    planner: ["event:REPLACE-big-model", "groq:openai/gpt-oss-120b"]
+    coder:   ["event:REPLACE-coder-model", "groq:qwen/qwen3.8-27b"]
+    review:  ["event:REPLACE-small-model"]
+  limits:                                     # tokens per minute per model, if they tell us (pacing)
+    event:REPLACE-coder-model: {tpm: 30000}
+
+factory:
+  budgets:
+    task_attempts: 3
+  control:
+    team_display: Bot the Builders
+
+agents:
+  builder:
+    max_output_tokens: 2000

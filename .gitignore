@@ -1,0 +1,20 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+runs/*
+!runs/.gitkeep
+workspaces/*
+!workspaces/.gitkeep
+.factory/
+.aider*
+node_modules/
+
+# change requests dropped in while a run is going (README.txt stays)
+change-requests/*
+!change-requests/README.txt
+
+# settings changed on the control screen (core/ui_settings.py)
+config/ui-overrides.yaml
+config/ui-overrides.yaml.tmp
+.tools/

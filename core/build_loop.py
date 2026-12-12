@@ -1,0 +1,929 @@
+"""Scaffold, Build and Integration phases (milestone M1). Called by core/supervisor.py.
+
+Build loop for ONE task (dashboard stations in brackets):
+    [write-tests] Test writer writes visible tests (into the app) + held-back tests (into the run folder).
+                  Visible tests are committed ("test: ...") and must FAIL before the build (otherwise they test nothing).
+    attempt 1..N:
+      [build]  Builder (Aider) edits the code. Any change it makes to tests/ is thrown away.
+      [test]   Gate: lint + build + full test suite. Pass = no regressions (every test that passed before still
+               passes) and every test passes, including the task's new ones.
+      fail ->  revert to the task's start, send a short failure summary to the next attempt; the same error
+               twice = a loop -> stop retrying early.
+      [review] (M2: Reviewer agent) - approved automatically in M1.
+      [commit] "feat: <title> (task N)"; the task is done.
+    after N failed attempts:
+      only the task's own new tests fail (old tests, lint, build fine) -> keep it, mark "unverified" (partial);
+      otherwise -> revert, mark "stuck" and move on to the next task.
+"""
+from __future__ import annotations
+
+import re
+import shutil
+from pathlib import Path
+
+from agents import builder as builder_mod
+from agents.test_writer import write_tests
+from core import state as st
+from core.guard import Guard
+from core.settings import config, path_setting
+from tools import docker
+from tools import localrun
+from tools import git
+from tools.junit import failing_summary
+from tools.runner import StepResult, load_profile, run_step
+
+TEXT_SUFFIXES = {".py", ".md", ".txt", ".toml", ".yaml", ".yml", ".json", ".ts", ".tsx", ".js", ".html", ".css", ".example"}
+
+
+def part_info(sup, role: str, stack: str) -> tuple[Path, dict]:
+    """(folder, profile) of one part: a detected profile in existing-repo mode, else the stack's profile.yaml."""
+    ws = Path(sup.state.extra.get("workspace", path_setting("workspaces") / sup.run_id))
+    profiles = sup.state.extra.get("profiles") or {}
+    if role in profiles:
+        return ws / sup.state.extra["part_dirs"][role], profiles[role]
+    return ws / role, load_profile(stack)
+
+
+# ---------------------------------------------------------------- scaffold
+def scaffold_existing(sup) -> None:
+    """Existing repo: install each part and record the baseline. Our gate must be fair on code we did not write:
+    a check that already fails is switched off for this run, and tests that already fail never block us."""
+    ws = Path(sup.state.extra["workspace"])
+    profiles = sup.state.extra["profiles"]
+    for role in list(sup.state.extra["parts"]):
+        pdir, prof = part_info(sup, role, "existing")
+        inst = run_step(pdir, prof, "install")
+        if not inst.ok:
+            sup.log.emit("stuck", phase="scaffold", reason=f"installing the {role} ({prof.get('dir')}) failed; "
+                                                         f"its tasks will be skipped:\n{inst.output[-800:]}")
+            sup.state.extra["parts"].pop(role)
+            continue
+        build, tests = run_step(pdir, prof, "build"), run_step(pdir, prof, "test")
+        off = []
+        if prof.get("build") and not build.ok:
+            prof["build"] = None
+            off.append("build (already failing before any change)")
+        if prof.get("test") and not tests.tests and tests.ok and prof.get("results") != "exit":
+            # the suite passed but left no per-test report (e.g. a reporter plugin missing): judge it by its exit
+            # code instead of switching tests off (rehearsal 11 Dec)
+            prof["results"] = "exit"
+            tests = run_step(pdir, prof, "test")
+            sup.log.emit("assumption", phase="scaffold", part=role,
+                         text="Tests run but give no per-test report: the whole suite counts as one test")
+        empty = re.search(r"no tests ran|no tests found|no test files found|0 passing|ran 0 tests|"
+                          r"no test suites? found|testsuites[^>]*tests=\"0\"", tests.output, re.I)
+        if prof.get("test") and not tests.tests and empty:
+            # the runner works, the project just has no tests yet: keep it, the factory writes the first ones
+            prof["empty_suite_ok"] = True
+            sup.log.emit("assumption", phase="scaffold", part=role,
+                         text="The project has no tests yet; the factory's tests will be the first ones")
+        elif prof.get("test") and not tests.tests:
+            for k in ("test", "test_one", "new_test", "check_tests_collect", "check_tests_lint"):
+                prof[k] = None
+            off.append("tests (the suite does not run on this machine)")
+        failing = [t for t, ok in tests.tests.items() if not ok]
+        sup.state.extra.setdefault("baseline_failing", {})[role] = failing
+        sup.state.baseline_tests += [f"{role}:{t}" for t, ok in tests.tests.items() if ok]
+        if role == "frontend":
+            _base_styles(sup, ws, pdir, prof, tests)
+        profiles[role] = prof
+        sup.log.emit("baseline", phase="scaffold", part=role, passed=tests.passed, total=tests.total,
+                     build_ok=build.ok, lint_ok=True, already_failing=len(failing), switched_off=off)
+        for o in off:
+            sup.log.emit("assumption", phase="scaffold", part=role, text=f"Gate check switched off: {o}")
+    sup.state.green_sha = git.head(ws)
+    sup.save()
+
+
+def _base_styles(sup, ws: Path, pdir: Path, prof: dict, before: StepResult) -> None:
+    """Zero-token UI polish for a bare frontend (core/ui_polish.py). Reverted if any test that passed now fails."""
+    import json as _json
+
+    from core import ui_polish
+    mode = str(((config("factory").get("quality") or {}).get("ui_base_styles")) or "auto")
+    opts = _json.loads((sup.rd / "options.json").read_text(encoding="utf-8")) if (sup.rd / "options.json").exists() else {}
+    mode = str(opts.get("ui_base_styles") or mode).lower()
+    if mode in ("off", "false", "no"):
+        return
+    try:
+        pkg = _json.loads((pdir / "package.json").read_text(encoding="utf-8")) if (pdir / "package.json").exists() else {}
+    except ValueError:
+        pkg = {}
+    deps = set(pkg.get("dependencies") or {}) | set(pkg.get("devDependencies") or {})
+    need, why = ui_polish.needs_base_styles(pdir, deps)
+    if not need:
+        sup.log.emit("notice", phase="scaffold", what=f"UI base styles not added: {why}")
+        return
+    applied, what = ui_polish.apply(pdir, prof)
+    if not applied:
+        sup.log.emit("notice", phase="scaffold", what=f"UI base styles not added: {what}")
+        return
+    after = run_step(pdir, prof, "test") if prof.get("test") else None
+    broke = [t for t, ok in (before.tests or {}).items() if ok and after is not None and not after.tests.get(t, False)]
+    built = run_step(pdir, prof, "build")
+    if broke or not built.ok:
+        git.revert_to(ws, git.head(ws))
+        sup.log.emit("notice", phase="scaffold",
+                     what="UI base styles removed again: " + (f"{len(broke)} test(s) failed" if broke else "build failed"))
+        return
+    git.commit(ws, "style: base stylesheet for an unstyled frontend (factory)")
+    prof["base_styles"] = True
+    sup.log.emit("guard", phase="scaffold", guard="UI base styles",
+                 what=f"{why}: added a neutral base stylesheet ({what}), 0 tokens")
+
+
+def scaffold(sup) -> None:
+    if sup.existing_repo:
+        return scaffold_existing(sup)
+    bp = sup.blueprint()
+    ws = path_setting("workspaces") / sup.run_id
+    ws.mkdir(parents=True, exist_ok=True)
+    git.init(ws)
+    (ws / ".gitignore").write_text(".venv/\n.factory/\n__pycache__/\n*.db\n.env\nnode_modules/\n.aider*\n",
+                                   encoding="utf-8")
+    parts = {}
+    for part in bp.parts:
+        tpl = path_setting("stacks") / part.stack / "template"
+        if not tpl.exists():
+            sup.log.emit("stuck", phase="scaffold", reason=f"no template for stack '{part.stack}' yet; "
+                                                            f"tasks for the {part.role} will be skipped")
+            continue
+        dest = ws / part.role
+        shutil.copytree(tpl, dest, dirs_exist_ok=True)
+        for f in dest.rglob("*"):
+            if f.is_file() and (f.suffix in TEXT_SUFFIXES or f.name in ("Dockerfile", ".gitignore")):
+                text = f.read_text(encoding="utf-8")
+                if "{{app_name}}" in text:
+                    f.write_text(text.replace("{{app_name}}", bp.app_name), encoding="utf-8")
+        parts[part.role] = part.stack
+        sup.log.emit("doc_written", phase="scaffold", name=f"{part.role}/ from template {part.stack}")
+    sup.state.extra["workspace"] = str(ws)
+    sup.state.extra["parts"] = parts
+    sup.save()
+
+    # install + baseline: the template itself must be green before any AI touches it
+    for role, stack in parts.items():
+        prof, pdir = load_profile(stack), ws / role
+        inst = run_step(pdir, prof, "install")
+        if not inst.ok:
+            raise RuntimeError(f"installing the {role} template failed:\n{inst.output[-1500:]}")
+        lint, build, tests = run_step(pdir, prof, "lint"), run_step(pdir, prof, "build"), run_step(pdir, prof, "test")
+        sup.log.emit("baseline", phase="scaffold", part=role, passed=tests.passed, total=tests.total,
+                     lint_ok=lint.ok, build_ok=build.ok)
+        sup.state.baseline_tests += [f"{role}:{t}" for t, ok in tests.tests.items() if ok]
+    sha = git.commit(ws, f"chore: scaffold {bp.app_name} from templates ({', '.join(parts.values())})")
+    sup.state.green_sha = sha or git.head(ws)
+    sup.log.emit("commit", phase="scaffold", sha=sup.state.green_sha, message="chore: scaffold")
+    sup.save()
+
+
+# ---------------------------------------------------------------- build
+def _test_path(prof: dict, task_id: int, n: int, content: str, prefix: str = "") -> str:
+    """Where a new test file goes (profile `new_test`, e.g. "tests/test_task_{id}{n}.py").
+    Java: the file must be named after its public class, so the class name decides."""
+    pattern = prof.get("new_test") or f"{prof.get('test_dir', 'tests')}/test_task_{{id}}{{n}}.py"
+    rel = pattern.replace("{id}", str(task_id)).replace("{n}", "" if n == 1 else f"_{n}")
+    folder, name = rel.rsplit("/", 1) if "/" in rel else ("", rel)
+    if name.endswith(".java"):
+        m = re.search(r"public\s+(?:final\s+)?class\s+(\w+)", content or "")
+        name = (m.group(1) if m else name[:-5]) + ".java"
+        if prefix and not m:
+            name = "Heldback" + name
+    elif prefix:
+        name = prefix + name
+    return f"{folder}/{name}" if folder else name
+
+
+class _NoCriteria(Exception):
+    pass
+
+
+def _check_tests(pdir: Path, prof: dict, files: list[str]) -> StepResult | None:
+    """New tests must at least lint and import, otherwise they would block the Builder for nothing."""
+    if not files:
+        return None
+    lint = run_step(pdir, prof, "check_tests_lint", files)
+    if not lint.ok:
+        return lint
+    if prof.get("check_tests_collect"):
+        return run_step(pdir, prof, "check_tests_collect", files)
+    if not prof.get("test_one"):
+        return None
+    # no collect-only command (Node, Java, ...): run the new tests once. Failing is expected (nothing is built
+    # yet); a file that cannot even LOAD (missing import, syntax error) goes back to the test writer.
+    r = run_step(pdir, prof, "test_one", files)
+    broken = re.search(r"Failed to resolve import|Cannot find module|Module not found|SyntaxError|"
+                       r"ReferenceError: \w+ is not defined|Unexpected token|error TS\d+|Transform failed",
+                       r.output)
+    return StepResult(ok=False, output=r.output, ran=True) if broken else None
+
+
+def _criteria(sup, ids: list[str]) -> list[dict]:
+    reqs = sup.read_json("requirements.json")
+    return [c for c in reqs.get("criteria", []) if c["id"] in ids]
+
+
+def _conventions(stack: str) -> str:
+    p = path_setting("stacks") / stack / "conventions.md"
+    return p.read_text(encoding="utf-8") if p.exists() else ""
+
+
+def _gate(sup, role: str, pdir: Path, prof: dict, updatable: tuple[str, ...] = ()) -> tuple[bool, dict, StepResult]:
+    run_step(pdir, prof, "fix")                      # deterministic auto-fixes cost no tokens
+    lint, build, tests = run_step(pdir, prof, "lint"), run_step(pdir, prof, "build"), run_step(pdir, prof, "test")
+    if not lint.ok and sup.existing_repo:
+        lint = _lint_new_errors_only(sup, pdir, lint)
+    from core.changes import is_retired, retired_numbers
+    retired = retired_numbers(sup.read_json("requirements.json"))   # criteria replaced by a change request
+    base = {t.split(":", 1)[1] for t in sup.state.baseline_tests if t.startswith(role + ":")}
+    # a test in a file this task may update (task.update_tests) may be rewritten or renamed: gone is fine,
+    # failing is not
+    regressions = [t for t in base if not tests.tests.get(t, False) and not is_retired(t, retired)
+                   and not (t not in tests.tests and t.split("::", 1)[0] in updatable)]
+    already = set((sup.state.extra.get("baseline_failing") or {}).get(role, []))
+    failing = [t for t, ok in tests.tests.items() if not ok and t not in already and not is_retired(t, retired)]
+    suite_ran = bool(tests.tests) or not prof.get("test") or bool(prof.get("empty_suite_ok"))
+    ok = lint.ok and build.ok and suite_ran and not regressions and not failing
+    info = {"ok": ok, "passed": tests.passed, "total": tests.total, "failing": len(failing),
+            "regressions": len(regressions), "lint_ok": lint.ok, "build_ok": build.ok, "suite_ran": suite_ran,
+            "failing_tests": failing[:20], "regressed_tests": regressions[:20]}
+    feedback = ""
+    if not lint.ok:
+        feedback += "Lint errors:\n" + lint.output[-1200:] + "\n\n"
+    if not build.ok:
+        feedback += "Build errors:\n" + build.output[-1200:] + "\n\n"
+    if regressions:
+        feedback += "These tests passed before and fail now (regressions):\n" + "\n".join(
+            t + ("   <- in a file you may update: if it checks the OLD behaviour the change replaced, update this "
+                 "test to the new behaviour" if t.split("::", 1)[0].replace("\\", "/") in updatable else "")
+            for t in regressions[:10]) + "\n\n"
+    if failing or not suite_ran:
+        feedback += failing_summary(tests.tests, tests.output)
+    src = _failing_test_source(pdir, failing + regressions)
+    if src:
+        feedback += "\n\nWhat the failing tests do (make the code satisfy exactly this):\n" + src
+    tests.output = feedback.strip()
+    return ok, info, tests
+
+
+LINT_LOC = [re.compile(r"^(?P<file>[^\s:][^:\n]*?):(?P<line>\d+):\d+", re.M),         # ruff, eslint unix, tsc
+            re.compile(r"^(?P<file>[^\s(][^(\n]*?)\((?P<line>\d+),\d+\)", re.M)]         # tsc / msbuild style
+ESLINT_FILE = re.compile(r"^(?P<file>\S.*\.(?:[cm]?[jt]sx?|vue))\s*$", re.M)
+ESLINT_LINE = re.compile(r"^\s+(?P<line>\d+):\d+\s+(error|warning)", re.M)
+
+
+def _lint_new_errors_only(sup, pdir: Path, lint: StepResult) -> StepResult:
+    """Existing repo: lint errors count only on lines this task added. Errors on old lines are not ours; a lint
+    output without any file:line (broken lint setup, e.g. eslint 9 with an old config) is reported, not blocking.
+    (Independent review 11 Dec: a strict or broken lint would otherwise fail every attempt.)"""
+    from core.review import added_lines
+    ws = Path(sup.state.extra.get("workspace", pdir))
+    git._git(ws, "add", "--intent-to-add", ".", check=False)
+    added = {(p, n) for p, n, _ in added_lines(git._git(ws, "diff", "HEAD", "--unified=0", check=False))}
+    locs: list[tuple[str, int]] = []
+    for rx in LINT_LOC:
+        locs += [(m.group("file").strip(), int(m.group("line"))) for m in rx.finditer(lint.output)]
+    current = None                                     # eslint "stylish": file line, then indented "12:5 error"
+    for raw in lint.output.splitlines():
+        if ESLINT_FILE.match(raw):
+            current = raw.strip()
+        elif current and (m := ESLINT_LINE.match(raw)):
+            locs.append((current, int(m.group("line"))))
+    if not locs:
+        sup.log.emit("notice", phase="build", what="lint failed without file:line output (lint setup looks broken): "
+                                                   "reported, not blocking")
+        return StepResult(ok=True, output="(lint setup broken: " + lint.output[-300:] + ")", ran=lint.ran)
+
+    def ours(f: str, n: int) -> bool:
+        f = f.replace("\\", "/")
+        return any((n == ln) and (f.endswith(p) or p.endswith(f.lstrip("./"))) for p, ln in added)
+    mine = [(f, n) for f, n in locs if ours(f, n)]
+    if not mine:
+        return StepResult(ok=True, output="(lint errors only on lines this task did not add)", ran=lint.ran)
+    return lint
+
+
+def _failing_test_source(pdir: Path, test_ids: list[str], limit: int = 2200) -> str:
+    """The source of each failing test (found by its name in its file), so the builder sees what is expected:
+    "expected <td> to be null" alone made it guess for 3 attempts (rehearsal 11 Dec)."""
+    out, used, seen = [], 0, set()
+    for tid in test_ids[:4]:
+        file, _, name = tid.partition("::")
+        if not name or not (pdir / file).is_file():
+            continue
+        title = name.split(" > ")[-1].strip()
+        if not title or (file, title) in seen:
+            continue
+        seen.add((file, title))
+        lines = (pdir / file).read_text(encoding="utf-8", errors="replace").splitlines()
+        i = next((k for k, ln in enumerate(lines) if title[:40] in ln), None)
+        if i is None and "::" not in title:                    # pytest: def test_x(...)
+            i = next((k for k, ln in enumerate(lines) if f"def {title.split('[')[0]}(" in ln), None)
+        if i is None:
+            continue
+        block = [lines[i]]
+        for ln in lines[i + 1:i + 30]:
+            if ln.strip() and not ln.startswith((" ", "\t", "}", ")")) and len(block) > 2:
+                break                                         # next top-level statement
+            block.append(ln)
+            if re.match(r"^\s{0,4}\}\);?\s*$", ln):              # end of it(...) / test(...)
+                break
+        chunk = f"--- {file} ---\n" + "\n".join(block)
+        if used + len(chunk) > limit:
+            break
+        out.append(chunk)
+        used += len(chunk)
+    return "\n".join(out)
+
+
+def tokens_used(sup, task_id: int | None = None) -> int:
+    """Tokens spent so far in this run (or on one task), from the event log."""
+    from core.events import read_events
+    return sum((e["data"].get("prompt_tokens") or 0) + (e["data"].get("completion_tokens") or 0)
+               for e in read_events(sup.rd)
+               if e["type"] == "llm_call" and (task_id is None or e.get("task") == task_id))
+
+
+def build_all(sup) -> None:
+    ws = Path(sup.state.extra.get("workspace", path_setting("workspaces") / sup.run_id))
+    parts: dict = sup.state.extra.get("parts", {})
+    b = sup.budgets()
+    guard = Guard(b.minutes, sup.guard.run_tokens, b.max_attempts, sup.guard.same_error_limit)
+    guard.deadline = sup.guard.deadline
+    from core import changes
+    for task in sup.state.tasks:              # change requests may append tasks while this loop runs
+        changes.apply_pending(sup)
+        if task.status in ("done", "stuck", "unverified", "dropped"):
+            continue
+        sup.check_control()
+        if guard.time_left() < _reserve_s():
+            sup.log.emit("budget", phase="build", task=task.id, what="run time budget used up; remaining tasks skipped")
+            task.status, task.stuck_reason = "stuck", "time budget used up"
+            sup.save()
+            continue
+        if guard.out_of_tokens(tokens_used(sup)):
+            sup.log.emit("budget", phase="build", task=task.id,
+                         what=f"run token budget ({guard.run_tokens}) used up; remaining tasks skipped")
+            task.status, task.stuck_reason = "stuck", "token budget used up"
+            sup.save()
+            continue
+        if task.part not in parts:
+            task.status, task.stuck_reason = "stuck", f"no template for the {task.part} yet"
+            sup.log.emit("stuck", phase="build", task=task.id, reason=task.stuck_reason)
+            sup.save()
+            continue
+        try:
+            build_one(sup, ws, task, parts[task.part], guard)
+        except Exception as e:  # noqa: BLE001 - one broken task must not end a hands-off run
+            if type(e).__name__ == "StopRun":          # a Stop from the control screen still stops the run
+                raise
+            git.revert_to(ws, sup.state.green_sha or git.head(ws))
+            task.status, task.stuck_reason = "stuck", f"crashed: {e}"[:200]
+            sup.log.emit("stuck", phase="build", task=task.id, reason=task.stuck_reason)
+            sup.save()
+    if changes.apply_pending(sup):            # a change arrived during the last task: build its tasks too
+        return build_all(sup)
+    sup.state.current_task = None
+    sup.save()
+
+
+TEST_LIKE = re.compile(r"(^|/)(tests?|__tests__|spec|specs)/|(^|/)test_[^/]*$|_test\.[a-z]+$|\.(test|spec)\.[jt]sx?$"
+                       r"|Tests?\.(java|cs|kt)$", re.I)
+
+
+def _write_task_tests(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria: list[dict],
+                      conventions: str) -> list[str]:
+    """Tests first: visible tests in the project, held-back tests in runs/<id>/held_back/. Returns test files."""
+    log, role = sup.log, task.part
+    log.emit("station", phase="build", task=task.id, station="write-tests")
+    test_files: list[str] = []
+    try:
+        if not criteria or not prof.get("test_one"):
+            raise _NoCriteria()
+        example = (pdir / prof["example_test"]).read_text(encoding="utf-8") if prof.get("example_test") else ""
+        existing = _related_tests(pdir, task, sup=sup)
+        feedback_t = ""
+        for t_try in (1, 2):
+            tests = write_tests(pdir, task.model_dump(), criteria, example, conventions, log=log, feedback=feedback_t,
+                                existing_tests=existing)
+            test_files = []
+            from core import guards as _g
+            fixed_m = 0
+            for n, f in enumerate(tests["visible"], start=1):
+                rel = _test_path(prof, task.id, n, f["content"])
+                (pdir / rel).parent.mkdir(parents=True, exist_ok=True)
+                content, k = _g.plain_matchers(f["content"], prof.get("test_libs")) \
+                    if prof.get("lang") in ("JavaScript", "TypeScript", "Node") or rel.endswith((".js", ".jsx", ".ts", ".tsx")) \
+                    else (f["content"], 0)
+                fixed_m += k
+                (pdir / rel).write_text(content, encoding="utf-8")
+                test_files.append(rel)
+            for f in tests["held_back"]:
+                f["content"] = _g.plain_matchers(f["content"], prof.get("test_libs"))[0] \
+                    if re.search(r"\b(expect|describe|it)\(", f["content"]) else f["content"]
+            if fixed_m:
+                log.emit("guard", phase="build", task=task.id, guard="plain matchers",
+                         what=f"{fixed_m} jest-dom matcher(s) (e.g. toBeChecked) rewritten as plain assertions: "
+                              "@testing-library/jest-dom is not set up in this project")
+            check = _check_tests(pdir, prof, test_files)
+            if check is None or check.ok:
+                break
+            feedback_t = check.output[-1500:]
+            log.emit("edit_errors", phase="build", task=task.id,
+                     errors=[f"tests written by the test writer do not run (try {t_try}): {feedback_t[-300:]}"])
+            if t_try == 2:                       # still broken: drop them, never block the builder with bad tests
+                for rel in test_files:
+                    (pdir / rel).unlink(missing_ok=True)
+                test_files = []
+        held_dir = sup.rd / "held_back" / role
+        held_dir.mkdir(parents=True, exist_ok=True)
+        for old in held_dir.glob(f"*task_{task.id}[._]*"):           # an edited task gets fresh held-back tests
+            old.unlink()
+        if prof.get("held_back", True):
+            for n, f in enumerate(tests["held_back"], start=1):
+                name = Path(_test_path(prof, task.id, n, f["content"], prefix="heldback_")).name
+                (held_dir / name).write_text(f["content"], encoding="utf-8")
+        before = run_step(pdir, prof, "test_one", test_files) if test_files else None
+        log.emit("tests_written", phase="build", task=task.id, files=test_files,
+                 held_back=len(tests["held_back"]),
+                 failing_before_build=(before.total - before.passed) if before else 0)
+        git.commit(ws, f"test: {task.title} ({', '.join(task.criteria) or 'task ' + str(task.id)})")
+    except _NoCriteria:
+        log.emit("tests_written", phase="build", task=task.id, files=[], held_back=0, failing_before_build=0,
+                 note="no acceptance criteria: the regression gate guards this task")
+    except Exception as e:  # noqa: BLE001 - no tests is not fatal; the gate still guards regressions
+        log.emit("edit_errors", phase="build", task=task.id, errors=[f"test writer failed: {e}"[:300]])
+    sup.state.extra.setdefault("test_files", {})[str(task.id)] = test_files
+    return test_files
+
+
+def _related_tests(pdir: Path, task: st.Task, limit: int = 3000, sup=None, code_limit: int = 5000) -> str:
+    """What the test writer must agree with: the project's tests for this task's files, the factory's own tests of
+    earlier tasks that touched the same files (or that a change request lets this task update), and the CURRENT code
+    of the task's files. Rehearsal 12 Dec (library, change request): the change task's tests invented
+    {"member_id": 1} and three loans of a book with 2 copies, because the test writer had never seen the loans API
+    that task 1 had just built; 3 tries and the test doctor were spent on a test that could not pass."""
+    parts = [_project_tests(pdir, task, limit)]
+    if sup is not None:
+        shared = set(task.files)
+        earlier = {t.id for t in sup.state.tasks if t.id != task.id and t.status in ("done", "unverified")
+                   and shared & set(t.files)}
+        mine, used = [], 0
+        for rel in list(task.update_tests) + [r for r in _factory_test_files(pdir)
+                                              if any(re.search(rf"task_{i}\b|task_{i}[._]", Path(r).name)
+                                                     for i in earlier)]:
+            if rel in mine or not (pdir / rel).is_file() or "heldback" in rel:
+                continue
+            text = (pdir / rel).read_text(encoding="utf-8", errors="replace")[: max(0, limit - used)]
+            if not text:
+                break
+            parts.append(f"--- {rel} (the factory's tests of earlier work: same API, same field names) ---\n{text}")
+            mine.append(rel)
+            used += len(text)
+    used = 0
+    from core.repo import reference_files
+    # the task's own files first, then (room left) the files that show the project's patterns: its error helper,
+    # a sibling route, the seed data, so tests use the real error format and data
+    for rel in list(task.files) + [f for f in reference_files(pdir, task.files) if f not in task.files]:
+        p = pdir / rel
+        if TEST_LIKE.search(rel) or not p.is_file() or used >= code_limit:
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")[: code_limit - used]
+        parts.append(f"--- CURRENT CODE {rel} (use exactly its routes, request/response fields, types and "
+                     f"seed data) ---\n{text}")
+        used += len(text)
+    return "\n\n".join(x for x in parts if x)
+
+
+def _factory_test_files(pdir: Path) -> list[str]:
+    from core.repo import walk
+    return [r for r in walk(pdir, max_depth=6) if TEST_LIKE.search(r) and "task_" in Path(r).name]
+
+
+def _project_tests(pdir: Path, task: st.Task, limit: int = 3000) -> str:
+    """The project's existing tests for the files this task changes (same name stem, e.g. ProductList.test.jsx for
+    ProductList.jsx, or test_products.py for products.py). The test writer must not contradict them
+    (rehearsal 11 Dec: an invented "No products found" test fought the existing "No products yet." test)."""
+    from core.repo import walk
+    stems = {Path(f).stem.lower() for f in task.files if not TEST_LIKE.search(f)}
+    if not stems:
+        return ""
+    out, used = [], 0
+    for rel in walk(pdir, max_depth=6):
+        if not TEST_LIKE.search(rel) or "task_" in Path(rel).name or "heldback" in rel:
+            continue
+        name = Path(rel).name.lower()
+        if any(s and (name.startswith(s + ".") or name.startswith("test_" + s) or name.startswith(s + "_test")
+                      or name.startswith(s + "test")) for s in stems):
+            text = (pdir / rel).read_text(encoding="utf-8", errors="replace")
+            chunk = f"--- {rel} ---\n{text}"
+            if used + len(chunk) > limit:
+                chunk = chunk[: max(0, limit - used)] + "\n... (trimmed)"
+            out.append(chunk)
+            used += len(chunk)
+            if used >= limit:
+                break
+    return "\n\n".join(out)
+
+
+def _protect_tests(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, task_base: str, own: list[str]) -> None:
+    """Never let the builder weaken tests: every test file that existed at the task's start is restored,
+    except the ones a change request allowed this task to update (task.update_tests)."""
+    for tf in own:
+        git._git(ws, "checkout", task_base, "--", str((pdir / tf).relative_to(ws)), check=False)
+    allowed = {(Path(pdir) / f).resolve() for f in task.update_tests}
+    changed = git._git(ws, "diff", "--name-only", task_base, check=False).splitlines()
+    for rel in changed:
+        if TEST_LIKE.search(rel) and (ws / rel).resolve() not in allowed:
+            existed = git._git(ws, "ls-tree", "--name-only", task_base, "--", rel, check=False) != ""
+            if existed:
+                git._git(ws, "checkout", task_base, "--", rel, check=False)
+                sup.log.emit("notice", phase="build", task=task.id, what=f"restored test file the builder changed: {rel}")
+
+
+def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
+    from core import changes
+    role = task.part
+    pdir, prof = part_info(sup, role, stack)
+    sup.state.current_task = task.id
+    task.status = "building"
+    sup.save()
+    log = sup.log
+    if sup.existing_repo:
+        from core import repo
+        part = next((p for p in sup.state.extra.get("detected", []) if p["role"] == role), {"dir": ".", "profile": prof})
+        conventions = repo.conventions(ws, {**part, "profile": prof},
+                                       task_text=task.title + " " + " ".join(
+                                           c["text"] for c in _criteria(sup, task.criteria)))
+    else:
+        conventions = _conventions(stack)
+
+    criteria = _criteria(sup, task.criteria)
+    before_tests = git.head(ws)
+    test_files = _write_task_tests(sup, ws, pdir, prof, task, criteria, conventions)
+    task_base = git.head(ws)
+
+    feedback = None
+    max_attempts = guard.task_attempts      # per task: an extra attempt here must not change other tasks
+    existing_won = False
+    doctored = False
+    task_cap = config("factory")["budgets"].get("task_tokens", 0)
+    attempt, info = 0, {}
+    while attempt < max_attempts:
+        attempt += 1
+        sup.check_control()
+        if attempt > 1:
+            # a change request may have edited THIS task: rewrite its tests, then try again (rule 5)
+            shape = (list(task.criteria), task.title)
+            changes.apply_pending(sup)
+            if (list(task.criteria), task.title) != shape:
+                git.revert_to(ws, before_tests)
+                criteria = _criteria(sup, task.criteria)
+                log.emit("notice", phase="build", task=task.id,
+                         what=f"task edited by a change request; tests rewritten for {', '.join(task.criteria)}")
+                test_files = _write_task_tests(sup, ws, pdir, prof, task, criteria, conventions)
+                task_base, feedback = git.head(ws), None
+                max_attempts += 1 if attempt == max_attempts else 0
+            if guard.time_left() < _reserve_s():
+                log.emit("budget", phase="build", task=task.id, what="time reserve reached; no more attempts")
+                break
+        task.attempts = attempt
+        task.status = "building"
+        sup.save()
+        log.emit("station", phase="build", task=task.id, station="build", attempt=attempt)
+        files = task.files + test_files + [f for f in task.update_tests if (pdir / f).exists()]
+        read = []
+        if prof.get("ui_kit") == "sunset":
+            from core import repo
+            read = repo.sunset_docs(pdir, task.title + " " + " ".join(c["text"] for c in criteria),
+                                    prof.get("ui_kit_pkg") or "sunset-ui")
+        if sup.existing_repo:                       # the project's own patterns, read-only (error helper, a sibling)
+            from core import repo
+            refs = repo.reference_files(pdir, files)
+            if refs and attempt == 1:
+                log.emit("notice", phase="build", task=task.id,
+                         what="builder reads the project's patterns from: " + ", ".join(refs))
+            read = read + [f for f in refs if f not in read]
+        ran, out = builder_mod.build_task(pdir, task.model_dump(), criteria, conventions, feedback, files,
+                                          log=log, attempt=attempt, existing_repo=sup.existing_repo,
+                                          read_files=read)
+        if not ran:
+            log.emit("edit_errors", phase="build", task=task.id, attempt=attempt, errors=[out[-400:]])
+        _protect_tests(sup, ws, pdir, prof, task, task_base, test_files)
+        task.status = "testing"
+        sup.save()
+        log.emit("station", phase="build", task=task.id, station="test", attempt=attempt)
+        ok, info, res = _gate(sup, role, pdir, prof, tuple(task.update_tests))
+        log.emit("test_result", phase="build", task=task.id, attempt=attempt, **info)
+        if ok:
+            log.emit("station", phase="build", task=task.id, station="review", attempt=attempt)
+            blocked, review_fb = _review(sup, ws, task, task_base, criteria, attempt,
+                                         last=attempt >= max_attempts)
+            if blocked:
+                feedback = review_fb
+                log.emit("retry", phase="build", task=task.id, attempt=attempt, why=review_fb[:1500],
+                         error_hash=f"review-{attempt}")
+                continue                             # fix in place: the tests already pass, no revert
+            log.emit("station", phase="build", task=task.id, station="commit", attempt=attempt)
+            sha = git.commit(ws, f"feat: {task.title} (task {task.id})")
+            task.sha, task.status = sha, "done"
+            sup.state.green_sha = sha or git.head(ws)
+            sup.state.baseline_tests = [t for t in sup.state.baseline_tests if not t.startswith(role + ":")] + \
+                [f"{role}:{t}" for t, passed in res.tests.items() if passed]
+            log.emit("commit", phase="build", task=task.id, sha=sha, message=f"feat: {task.title}")
+            log.emit("task_done", phase="build", task=task.id, sha=sha, changes=task.changes)
+            sup.save()
+            return
+        feedback = res.output
+        h, is_loop = guard.record_error(task.id, feedback)
+        if (not doctored and info["regressions"] == 0 and info["lint_ok"] and info["build_ok"]
+                and info.get("failing_tests") and (is_loop or attempt >= max_attempts)
+                and all(t.split("::")[0] in test_files for t in info["failing_tests"])):
+            # guard "test doctor": only our NEW tests fail, again and again, and nothing else is wrong -> maybe
+            # the test is wrong (rehearsal 12 Dec: search "pen" expected "Pencil" hidden; it contains "pen")
+            doctored = True
+            fixed = _test_doctor(sup, ws, pdir, prof, task, criteria, test_files, info, res.output, task_base)
+            if fixed:
+                ok2, info2, res2 = _gate(sup, role, pdir, prof, tuple(task.update_tests))
+                log.emit("test_result", phase="build", task=task.id, attempt=attempt, after="test doctor", **info2)
+                if ok2:
+                    sha = git.commit(ws, f"feat: {task.title} (task {task.id})")
+                    task.sha, task.status = sha, "done"
+                    sup.state.green_sha = sha or git.head(ws)
+                    sup.state.baseline_tests = [t for t in sup.state.baseline_tests if not t.startswith(role + ":")] \
+                        + [f"{role}:{t}" for t, passed in res2.tests.items() if passed]
+                    log.emit("commit", phase="build", task=task.id, sha=sha, message=f"feat: {task.title}")
+                    log.emit("task_done", phase="build", task=task.id, sha=sha, changes=task.changes)
+                    sup.save()
+                    return
+                info, res, feedback = info2, res2, res2.output
+                task_base = git.head(ws)                   # the corrected test is committed: attempts keep it
+                is_loop, max_attempts = False, max(max_attempts, attempt + 1)
+        if is_loop or attempt >= max_attempts:
+            hint = _ask_human(sup, task, info, feedback)
+            if hint:
+                # one more attempt with the person's hint (counted as a human intervention by the answer event)
+                feedback = f"A PERSON looked at this failure and says: {hint}\n\n" + (feedback or "")
+                is_loop, max_attempts = False, max(max_attempts, attempt + 1)
+        own = [t for t in info.get("regressed_tests", [])
+               if not any(t.startswith(f) for f in test_files) and "task_" not in t.split("::")[0]]
+        if own and not existing_won and (is_loop or attempt >= max_attempts):
+            # guard "existing wins" (core/guards.py): the project's own tests keep breaking. Most likely a new
+            # test asks for something that contradicts them. One more try, told plainly which side wins.
+            existing_won, is_loop = True, False
+            max_attempts = max(max_attempts, attempt + 1)
+            feedback = ("THE EXISTING TESTS WIN. These are the app's own tests and must pass again: "
+                        + "; ".join(own[:5]) + ". Keep the behaviour and texts they check exactly as they were. "
+                        "If one of the new tests asks for something that contradicts them, let that new test fail: "
+                        "a failing new test is acceptable, a broken existing test is not.\n\n" + (feedback or ""))
+            log.emit("guard", phase="build", task=task.id, guard="existing wins",
+                     what=f"the app's own tests regressed twice ({', '.join(own[:3])}); one more attempt, "
+                          f"existing tests take priority")
+        log.emit("retry", phase="build", task=task.id, attempt=attempt, error_hash=h,
+                 why=(feedback or "gate failed")[:1500])
+        spent = tokens_used(sup, task.id)
+        over = bool(task_cap) and spent >= task_cap and attempt < max_attempts
+        if over:      # keep this attempt's code: it may still be committed as partial below
+            log.emit("budget", phase="build", task=task.id,
+                     what=f"task token cap reached ({spent} of {task_cap}); no more attempts")
+        if attempt < max_attempts and not (is_loop or over):
+            git.revert_to(ws, task_base)
+            log.emit("revert", phase="build", task=task.id, sha=task_base)
+        if is_loop or over:
+            break
+
+    # ---- out of attempts
+    if not info:
+        task.status, task.stuck_reason = "stuck", "no time left to build it"
+        log.emit("stuck", phase="build", task=task.id, reason=task.stuck_reason)
+    elif info["regressions"] == 0 and info["lint_ok"] and info["build_ok"] and info["suite_ran"]:
+        sha = git.commit(ws, f"feat(partial): {task.title} (task {task.id}; {info['failing']} new test(s) failing)")
+        task.sha, task.status = sha, "unverified"
+        log.emit("task_partial", phase="build", task=task.id, failing=info["failing"], sha=sha)
+    else:
+        git.revert_to(ws, sup.state.green_sha or task_base)
+        task.status = "stuck"
+        task.stuck_reason = (f"{info['regressions']} regression(s)" if info["regressions"] else
+                             "lint/build failed" if not (info["lint_ok"] and info["build_ok"]) else
+                             "tests could not run")
+        log.emit("revert", phase="build", task=task.id, sha=sup.state.green_sha)
+        log.emit("stuck", phase="build", task=task.id, reason=task.stuck_reason)
+    sup.save()
+
+
+def _review(sup, ws: Path, task: st.Task, base: str, criteria: list[dict], attempt: int,
+            last: bool) -> tuple[bool, str]:
+    """Rule checks on every passing attempt (free); AI review once, when the task is about to be committed.
+    Returns (blocked, feedback). On the last attempt nothing blocks any more: findings are reported."""
+    from core import review
+    cfg = (config("factory").get("quality") or {}).get("review") or {}
+    findings = review.rule_checks(ws, base) if cfg.get("rules", True) else []
+    blockers = [f for f in findings if f["severity"] == "blocker"]
+    ai_ran = False
+    if not blockers and _ai_mode(cfg) != "off":
+        try:
+            findings += review.ai_review(sup, ws, base, task, criteria)
+            ai_ran = True
+        except Exception as e:  # noqa: BLE001 - a failed review never blocks a passing task
+            sup.log.emit("notice", phase="build", task=task.id, what=f"AI review skipped: {e}"[:200])
+        if _ai_mode(cfg) == "blocking":
+            blockers = [f for f in findings if f["severity"] == "blocker"]
+    blocked = bool(blockers) and not last
+    sup.log.emit("review", phase="build", task=task.id, attempt=attempt, approve=not blockers,
+                 problems=[f"{f['rule_id']} {f['severity']} {f['file']}:{f['line']} {f['issue']}" for f in findings][:12],
+                 blockers=len(blockers), majors=sum(f["severity"] == "major" for f in findings),
+                 minors=sum(f["severity"] == "minor" for f in findings), ai=ai_ran, final=not blocked,
+                 findings=findings[:20])
+    if not blocked:
+        review.write_doc(sup, task, findings, ai_ran)
+    return blocked, review.feedback_text(blockers) if blocked else ""
+
+
+def _criteria_in_test_files(pdir: Path, ids: list[str]) -> set[str]:
+    from core.repo import walk
+    found: set[str] = set()
+    for rel in walk(pdir, max_depth=6):
+        if TEST_LIKE.search(rel):
+            try:
+                text = (pdir / rel).read_text(encoding="utf-8", errors="replace").lower()
+            except OSError:
+                continue
+            found |= {c for c in ids if names_criterion(text, c)}
+    return found
+
+
+def names_criterion(name: str, cid: str) -> bool:
+    """Does a test name (or test file text) name criterion cid? test_ac_7_..., "AC-7 badges > ...", "ac7", "AC 7";
+    never AC-70 for AC-7 (rehearsal 2aa1: Vitest names "ProductList AC-7 badge display > ..." were not counted,
+    so a run with every test green showed 6/10 criteria covered)."""
+    n = cid.split("-")[-1]
+    # also camelCase names (JUnit "testAc7ShowsBadge", Go "TestAC7..."): "test" may sit right before "ac"
+    return bool(re.search(rf"(?<![a-z0-9])(?:test_?)?ac[-_ ]?0*{re.escape(n)}(?![0-9])", name.lower()))
+
+
+KEEP_WORKING = re.compile(r"\b(existing|current|today)\b.*\b(continu\w*|keep\w*|still|remain\w*|unchanged|"
+                          r"pass\w*|as before|work\w*)\b", re.I)
+
+
+def keep_working_criteria(reqs: dict, ids: list[str]) -> set[str]:
+    """Criteria that only say "what exists keeps working". The part's whole old test suite passing (no regressions)
+    is their test, so they count as covered when the suite is green."""
+    text = {c["id"]: str(c.get("text", "")) for c in reqs.get("criteria", [])}
+    return {c for c in ids if KEEP_WORKING.search(text.get(c, ""))}
+
+
+def _ai_mode(cfg: dict) -> str:
+    """quality.review.ai: "off" | "advisory" | "blocking". YAML reads a bare off as False: treat that as off too."""
+    v = cfg.get("ai", "off")
+    return "off" if v in (False, None, "off", "false", "no") else str(v)
+
+
+def _ask_human(sup, task: st.Task, info: dict, feedback: str | None) -> str | None:
+    """Opt-in (human_help.mode: on_stuck): before a task ends partial or stuck, ask a person on the control screen
+    for a hint and wait human_help.wait_seconds. No answer -> None, the run carries on as before (never hangs)."""
+    cfg = config("factory").get("human_help") or {}
+    if str(cfg.get("mode", "off")).lower() != "on_stuck":
+        return None
+    asked_tasks = sup.state.extra.setdefault("human_asked_tasks", [])
+    if task.id in asked_tasks or len(asked_tasks) >= int(cfg.get("max_per_run", 2)):
+        return None                                   # once per task, a few per run
+    asked_tasks.append(task.id)
+    sup.save()
+    from core import questions
+    fails = ", ".join(t.split(" > ")[-1] for t in (info.get("failing_tests") or [])[:3]) or "-"
+    q = (f"Task {task.id} \"{task.title}\" keeps failing. Failing: {fails}"
+         + (f"; {info.get('regressions')} existing test(s) broken" if info.get("regressions") else "")
+         + f". Key error: {(feedback or '').strip().splitlines()[-1][:160] if feedback else '-'}. "
+           "A one-line hint for the builder? (Answering counts as a human intervention; leave it to let the "
+           f"factory carry on in {int(cfg.get('wait_seconds', 180))} s.)")
+    ans = questions.ask(sup.rd, sup.log, q, phase="build", timeout_s=int(cfg.get("wait_seconds", 180)))
+    if not ans:
+        sup.log.emit("assumption", phase="build", task=task.id, text="No answer to the question: carried on alone")
+        return None
+    return ans.strip()[:600]
+
+
+def _test_doctor(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria: list[dict], test_files: list[str],
+                 info: dict, output: str, task_base: str) -> bool:
+    """One small call: is the failing new test itself wrong? If so, write the corrected test (only our own test
+    file, committed on top of the task's code), and return True."""
+    from agents.base import run_agent
+    file = info["failing_tests"][0].split("::")[0]
+    if file not in test_files or not (pdir / file).is_file():
+        return False
+    changed = [f for f in git._git(ws, "diff", "--name-only", task_base, check=False).splitlines()
+               if not TEST_LIKE.search(f)][:3]
+    code = "\n".join(f"--- {f} ---\n" + (ws / f).read_text(encoding="utf-8", errors="replace")[:2500]
+                     for f in changed if (ws / f).is_file())
+    try:
+        out = run_agent("test_doctor", {"criteria": "\n".join(f"- {c['id']}: {c['text']}" for c in criteria),
+                                        "path": file, "test": (pdir / file).read_text(encoding="utf-8")[:6000],
+                                        "failure": output[-1500:], "code": code[:6000] or "(no code changed)"},
+                        log=sup.log, phase="build", task=task.id)
+    except Exception as e:  # noqa: BLE001 - the doctor is optional
+        sup.log.emit("notice", phase="build", task=task.id, what=f"test doctor skipped: {e}"[:200])
+        return False
+    verdict, why = str(out.get("verdict", "code")).lower(), str(out.get("why", ""))[:300]
+    if verdict != "test" or not str(out.get("content", "")).strip():
+        sup.log.emit("guard", phase="build", task=task.id, guard="test doctor",
+                     what=f"the test looks right, the code must change: {why}")
+        return False
+    (pdir / file).write_text(out["content"], encoding="utf-8")
+    check = _check_tests(pdir, prof, [file])
+    if check is not None and not check.ok:                # the corrected test does not even load: keep the old one
+        git._git(ws, "checkout", "HEAD", "--", str((pdir / file).relative_to(ws)), check=False)
+        return False
+    rel = str((pdir / file).relative_to(ws))
+    git._git(ws, "commit", "-q", "-m", f"test: corrected by the test doctor (task {task.id})", "--", rel, check=False)
+    sup.log.emit("guard", phase="build", task=task.id, guard="test doctor", what=f"corrected the test {file}: {why}")
+    return True
+
+
+def _reserve_s() -> float:
+    """Seconds kept free at the end of the run for integration and delivery (no tokens, but they take time)."""
+    return float(config("factory")["budgets"].get("reserve_minutes", 6)) * 60
+
+
+# ---------------------------------------------------------------- integration
+def integration(sup) -> None:
+    parts: dict = sup.state.extra.get("parts", {})
+    bp = sup.blueprint()
+    reqs = sup.read_json("requirements.json")
+    all_ids = [c["id"] for c in reqs.get("criteria", []) if not c.get("superseded_by")]
+    api_url = None                                   # the started backend, handed to the frontend
+    started: list = []                               # how to stop each part started for the runtime check
+    for role, stack in sorted(parts.items(), key=lambda kv: kv[0] == "frontend"):
+        pdir, prof = part_info(sup, role, stack)
+        # final full test run + criteria coverage (tests are named test_ac_<n>_...)
+        res = run_step(pdir, prof, "test")
+        from core.changes import is_retired, retired_numbers
+        retired = retired_numbers(reqs)
+        gone = [t for t in res.tests if is_retired(t, retired)]
+        for t in gone:                          # tests of replaced criteria check old behaviour: not counted
+            res.tests.pop(t)
+        res.total, res.passed = len(res.tests), sum(res.tests.values())
+        covered = {cid for cid in all_ids for t, ok in res.tests.items() if ok and names_criterion(t, cid)}
+        if prof.get("results") == "exit" and res.passed == res.total and res.total:
+            # no per-test report (e.g. ng test): a criterion counts as covered when a test named after it exists
+            # in the suite that passed
+            covered = _criteria_in_test_files(pdir, all_ids)
+        already = set((sup.state.extra.get("baseline_failing") or {}).get(role, []))
+        old_fail = sum(1 for t, ok in res.tests.items() if not ok and t in already)
+        if res.total and res.passed + old_fail == res.total and sup.existing_repo:
+            # "existing ... keeps working" criteria are covered by the old suite, when it is all green; credited
+            # to the part their wording points at (UI words -> frontend, API words -> backend), else to every part
+            from core.guards import part_of
+            ctext = {c["id"]: str(c.get("text", "")) for c in reqs.get("criteria", [])}
+            covered |= {c for c in keep_working_criteria(reqs, all_ids) if part_of(ctext[c]) in (None, role)}
+        sup.log.emit("test_result", phase="integration", final=True, part=role, passed=res.passed, total=res.total,
+                     ok=res.passed + old_fail == res.total and res.total > 0, already_failing=old_fail,
+                     retired=len(gone),
+                     criteria_covered=len(covered), criteria_total=len(all_ids),
+                     uncovered=[c for c in all_ids if c not in covered])
+        # held-back tests: copied in, run once, removed (never committed, never seen by the builder)
+        # held-back tests of delivered tasks only: a stuck task's work was reverted, its hidden tests would fail
+        delivered = {t.id for t in sup.state.tasks if t.status in ("done", "unverified")}
+        held = sorted(f for f in (sup.rd / "held_back" / role).glob("*") if f.is_file()
+                      and (m := re.search(r"task_(\d+)", f.name)) and int(m.group(1)) in delivered)
+        if held and prof.get("test_one"):
+            dest = (pdir / _test_path(prof, 0, 1, "")).parent       # next to the project's own tests
+            dest.mkdir(parents=True, exist_ok=True)
+            copied = []
+            for f in held:
+                shutil.copyfile(f, dest / f.name)
+                copied.append((dest / f.name).relative_to(pdir).as_posix())
+            hb = run_step(pdir, prof, "test_one", copied)
+            for c in copied:
+                (pdir / c).unlink(missing_ok=True)
+            sup.log.emit("test_result", phase="integration", held_back=True, part=role, passed=hb.passed, total=hb.total,
+                         ok=hb.passed == hb.total)
+        # runtime check: Docker when the part has a Dockerfile and Docker runs, else start it locally
+        if not (pdir / "Dockerfile").exists() and not prof.get("run_local"):
+            continue
+        if not (pdir / "Dockerfile").exists() or not docker.available():
+            # no Docker: start the app locally from its own environment and check /health instead
+            h = localrun.start_and_check(pdir, prof, sup.rd / f"app_{role}.pid",
+                                         api_url=api_url if role == "frontend" else None)
+            started.append(lambda pid=sup.rd / f"app_{role}.pid": localrun.stop(pid))
+            if h.ok and role != "frontend":
+                api_url = api_url or h.url
+            sup.log.emit("health", phase="integration", part=role, ok=h.ok, url=h.url, image=h.image,
+                         reason=(h.reason or "") + (" (checked locally: no Dockerfile or no Docker)" if h.ok else ""),
+                         logs=h.logs[-1500:])
+            continue
+        tag = f"{bp.app_name}-{role}:{sup.run_id[-4:]}"
+        ok, out = docker.build(pdir, tag)
+        if not ok:
+            sup.log.emit("health", phase="integration", part=role, ok=False, image=tag, reason="docker build failed",
+                         logs=out[-1500:])
+            continue
+        h = docker.run_and_check(tag, prof.get("port", 8000), prof.get("health", "/health"), keep=True)
+        started.append(lambda tag=tag: docker.stop(tag))
+        if h.ok and role != "frontend":
+            api_url = api_url or h.url
+        sup.log.emit("health", phase="integration", part=role, ok=h.ok, url=h.url, image=tag,
+                     reason=h.reason, logs=h.logs[-1500:])
+    # Checked, not left running: every part stays up until all are checked (the frontend is checked against the
+    # started backend), then all are stopped. The dashboard's "Run app" starts the app again.
+    for stop in started:
+        stop()

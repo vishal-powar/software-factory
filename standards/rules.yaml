@@ -1,0 +1,72 @@
+# Code standards the Reviewer checks on every task (core/review.py). Edit freely on contest morning when the
+# organizers share their standards: add a rule here and it is checked from the next task on.
+#
+# check types (cheapest first):
+#   regex     free: the pattern is searched in the lines the task ADDED, in files matching applies_to
+#             (skip_tests: true leaves test files out; exclude: globs to leave out)
+#   script    free: a command run in the workspace when the tool is installed (skipped otherwise)
+#   reviewer  the AI reviewer checks it, once per task, on the final diff (only for files matching applies_to)
+# severity: blocker (the attempt fails, the builder fixes it) | major | minor (reported only)
+
+# ---- security
+- id: SF-SEC-01
+  rule: No secrets, API keys or private keys in source code
+  severity: blocker
+  applies_to: ["**/*"]
+  exclude: ["**/*.lock", "**/package-lock.json", "**/*.md"]
+  check: {type: regex, pattern: "(api[_-]?key|secret|passwd|password|token)['\"]?\\s*[:=]\\s*['\"][A-Za-z0-9_\\-/+]{12,}['\"]|AKIA[0-9A-Z]{16}|gsk_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY"}
+- id: SF-SEC-02
+  rule: No eval/exec, shell=True or raw HTML injection
+  severity: major
+  applies_to: ["**/*.py", "**/*.js", "**/*.jsx", "**/*.ts", "**/*.tsx"]
+  skip_tests: true
+  check: {type: regex, pattern: "\\beval\\(|\\bexec\\(|shell\\s*=\\s*True|dangerouslySetInnerHTML|\\.innerHTML\\s*="}
+
+# ---- tests must stay honest
+- id: SF-QA-01
+  rule: No focused or skipped tests (.only, fit, xit, skip, @Disabled)
+  severity: blocker
+  applies_to: ["**/*"]
+  check: {type: regex, pattern: "\\b(it|test|describe)\\.(only|skip)\\(|\\b(fit|fdescribe|xit|xdescribe)\\(|@pytest\\.mark\\.skip|@unittest\\.skip|@Disabled\\b|@Ignore\\b"}
+
+# ---- clean code
+- id: SF-CLEAN-01
+  rule: No placeholders left behind (TODO, FIXME, not implemented)
+  severity: major
+  applies_to: ["**/*"]
+  exclude: ["**/*.md"]
+  check: {type: regex, pattern: "\\b(TODO|FIXME|XXX)\\b|NotImplementedError|not implemented", ignore_case: false}
+- id: SF-CLEAN-02
+  rule: No debug output left in application code (console.log, print, debugger, System.out)
+  severity: minor
+  applies_to: ["**/*.py", "**/*.js", "**/*.jsx", "**/*.ts", "**/*.tsx", "**/*.java"]
+  skip_tests: true
+  exclude: ["**/manage.py", "**/cli.py", "**/__main__.py", "**/scripts/**"]
+  check: {type: regex, pattern: "console\\.log\\(|^\\s*print\\(|\\bdebugger;|System\\.out\\.println|pdb\\.set_trace|breakpoint\\(\\)"}
+- id: SF-ERR-01
+  rule: No swallowed errors (bare except, except-pass, empty catch)
+  severity: major
+  applies_to: ["**/*.py", "**/*.js", "**/*.jsx", "**/*.ts", "**/*.tsx", "**/*.java"]
+  check: {type: regex, pattern: "^\\s*except\\s*:\\s*$|except\\s+Exception\\s*:\\s*pass|catch\\s*\\([^)]*\\)\\s*\\{\\s*\\}"}
+
+# ---- checked by the AI reviewer (one call per task, final diff only)
+- id: SF-API-03
+  rule: API errors return a JSON body with a code and a message and the correct HTTP status
+  severity: major
+  applies_to: ["**/routes/**", "**/controllers/**", "**/api/**", "**/*router*", "**/*controller*"]
+  check: {type: reviewer}
+- id: SF-DESIGN-01
+  rule: Follows the existing structure and naming of the codebase; no duplicate parallel implementations
+  severity: major
+  applies_to: ["**/*.py", "**/*.js", "**/*.jsx", "**/*.ts", "**/*.tsx", "**/*.java"]
+  check: {type: reviewer}
+- id: SF-UI-01
+  rule: Frontends that use Sunset UI build screens from its components and layout (Page, PageHeader, Section, Grid, Stack); no raw colours or other UI kits
+  severity: major
+  applies_to: ["**/*.tsx", "**/*.jsx"]
+  check: {type: reviewer}
+- id: SF-GIT-01
+  rule: Commit messages follow Conventional Commits (feat:, fix:, test:, chore:, docs:)
+  severity: minor
+  applies_to: []
+  check: {type: script, run: "builtin:conventional-commits"}   # the factory writes these itself

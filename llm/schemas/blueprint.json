@@ -1,0 +1,4 @@
+{"type": "object", "required": ["app_name", "parts"],
+ "properties": {"app_name": {"type": "string"}, "parts": {"type": "array", "minItems": 1},
+  "auth": {"type": "string"}, "app_type": {"type": "string"}, "assumptions": {"type": "array"},
+  "data_model": {"type": "array"}, "endpoints": {"type": "array"}}}

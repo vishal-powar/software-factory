@@ -1,0 +1,7 @@
+.venv
+.factory
+__pycache__
+*.db
+tests
+.pytest_cache
+.ruff_cache

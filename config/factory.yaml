@@ -1,0 +1,62 @@
+# Static factory settings. Changes here apply to every run.
+# Settings changed on the control screen are stored in config/ui-overrides.yaml (merged on top; this file is never
+# edited by the screen). See core/ui_settings.py.
+# Per-run choices (stack, app name, auth) live in runs/<id>/blueprint.yaml instead.
+
+paths:
+  runs: runs              # one folder per run: events, state, blueprint, docs, metrics
+  workspaces: workspaces  # one folder per run: the generated app (its own git repo)
+  stacks: stacks
+  standards: standards
+
+budgets:                  # defaults; a blueprint may lower them, never raise them
+  run_minutes: 110        # default time limit of a run. The Time budget given at Start REPLACES it for that run
+                          # (10-240 minutes); the AI's blueprint may only lower it
+  reserve_minutes: 6      # stop starting tasks/attempts this many minutes before the end: integration + report
+  task_attempts: 3        # build attempts per task before escalation
+  run_tokens: 400000      # stop starting new tasks after this many tokens
+  task_tokens: 35000      # stop retrying a task after this many tokens (token rule T5)
+  max_tasks: 6            # the planner plans at most this many tasks (token rule T4)
+  same_error_limit: 2     # the same error text this many times in one task = a loop
+
+phases:                   # order of the 8 phases; see docs/handbook/02-run-flow.md
+  - intake
+  - requirements
+  - architecture
+  - scaffold
+  - plan
+  - build
+  - integration
+  - deliver
+
+quality:                  # gates reported in the scorecard; see docs/handbook/05-quality.md
+  min_line_coverage: 70   # warning only
+  require_all_criteria_covered: true
+  require_health_check: true
+  block_on_rule_severity: blocker
+  ui_base_styles: auto    # "auto": a frontend with no styling of its own gets a neutral base stylesheet
+                          # (core/ui_polish.py, 0 tokens); "off": never. Apps with their own design are never touched
+  review:                 # the Reviewer (core/review.py, rules in standards/rules.yaml)
+    rules: true           # free regex/script checks on every passing attempt; blockers fail the attempt
+    ai: "off"             # "off" (quoted: bare off is YAML for false) | advisory (report only) | blocking. Off since 11 Dec: it never changes the app,
+                          # costs ~4K tokens a task and shares the per-minute limit with the builder
+    max_diff_chars: 6000  # the AI reviewer sees at most this much of the task's diff
+
+human_help:               # ask a person when a task is about to end partial/stuck (core/build_loop.py)
+  mode: "off"             # "off" (fully hands-off) | "on_stuck". Every answer counts as ONE human intervention
+  wait_seconds: 180       # how long the factory waits for an answer; no answer -> it carries on as before
+  max_per_run: 2          # at most this many questions in one run
+
+defaults:                 # used when the spec says nothing and the Architect cannot decide
+  backend_stack: python-fastapi
+  frontend_stack: react-vite-ts
+  auth: mock
+
+price_table_usd_per_million:   # "equivalent cost" for the report; free models really cost $0
+  default: {input: 0.15, output: 0.60}
+
+control:
+  port: 8080
+  team_display: Bot the Builders
+  themes_dir: ui/themes        # every folder here is a control-screen UI ("theme"); rules: ui/README.md
+  theme: default               # which one is served at http://localhost:8080/ (?theme=<name> previews another)

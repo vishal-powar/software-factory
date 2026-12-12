@@ -1,0 +1,2 @@
+{"type": "object", "required": ["files"],
+ "properties": {"files": {"type": "array", "minItems": 1}, "held_back": {"type": "array"}}}

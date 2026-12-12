@@ -1,0 +1,29 @@
+# How the factory works with this stack. Commands run inside the part's folder (workspaces/<run>/<role>/).
+# {python} = the part's own virtual environment (created by the factory), so apps never share packages.
+name: python-fastapi
+kind: backend
+detect: [requirements.txt, pyproject.toml]
+venv: true
+install: "{python} -m pip install -q -r requirements.txt"
+fix: "{python} -m ruff check --fix --quiet app"   # free auto-fixes before the gate (imports, unused names)
+lint: "{python} -m ruff check app"                 # app code only; tests are checked when they are written
+check_tests_lint: "{python} -m ruff check --fix --quiet {files}"      # new tests must lint ...
+check_tests_collect: "{python} -m pytest -q --collect-only {files}"   # ... and import/collect
+test: "{python} -m pytest -q --junitxml=.factory/junit.xml"
+test_one: "{python} -m pytest -q --junitxml=.factory/junit.xml {files}"
+build: "{python} -m compileall -q app"
+run: "{python} -m uvicorn app.main:app --host 0.0.0.0 --port 8000"
+run_local: "{python} -m uvicorn app.main:app --host 127.0.0.1 --port {port}"   # runtime check without Docker
+port: 8000
+health: /health
+docs: /docs                  # the API docs page: the dashboard's "Run app" opens it when the app has no frontend
+test_dir: tests
+example_test: tests/test_items.py
+source_dir: app
+provides:                    # what the template already has; the Planner must not plan tasks for these
+  - "GET /health endpoint returning {status: ok} (with a test)"
+  - "Dockerfile with a health check, .dockerignore, requirements.txt"
+  - "SQLite storage helper app/db.py (get_db dependency, init_schema)"
+  - "Standard error format app/errors.py (AppError, 422 validation_error, 404 not_found)"
+  - "pytest setup with a `client` fixture on a fresh database (tests/conftest.py)"
+context_files: [app/main.py, app/routes/items.py, app/db.py, app/errors.py, tests/conftest.py]

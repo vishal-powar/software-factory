@@ -1,0 +1,53 @@
+{
+  "tokens": {
+    "prompt": 1709,
+    "completion": 488,
+    "total": 2197,
+    "by_role": {
+      "requirements": 539,
+      "architect": 1002,
+      "planner": 656
+    },
+    "by_model": {
+      "mock": 2197
+    }
+  },
+  "cost_usd": 0.0,
+  "equivalent_cost_usd": 0.0005,
+  "time": {
+    "elapsed_seconds": 0.0,
+    "by_phase_seconds": {
+      "intake": 0.0,
+      "requirements": 0.0,
+      "architecture": 0.0,
+      "scaffold": 0.0,
+      "plan": 0.0,
+      "build": 0.0,
+      "integration": 0.0,
+      "deliver": 0.0
+    }
+  },
+  "llm_calls": 3,
+  "human_interventions": 0,
+  "pre_run_overrides": 1,
+  "loops": {
+    "retries": 0,
+    "repeated_errors": 0,
+    "stuck": 0
+  },
+  "fallbacks": 0,
+  "rate_limits": 0,
+  "commits": 0,
+  "reverts": 0,
+  "tests": {
+    "passed": 0,
+    "total": 0,
+    "criteria_covered": 0,
+    "criteria_total": 0,
+    "held_back_passed": null,
+    "held_back_total": null
+  },
+  "health": null,
+  "stuck_tasks": [],
+  "status": "done"
+}

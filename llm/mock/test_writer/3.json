@@ -1,0 +1,14 @@
+{
+ "files": [
+  {
+   "path": "tests/test_todos_3.py",
+   "content": "def test_ac_4_mark_done(client):\n    tid = client.post(\"/todos\", json={\"title\": \"x\"}).json()[\"id\"]\n    r = client.patch(f\"/todos/{tid}\", json={\"done\": True})\n    assert r.status_code == 200 and r.json()[\"done\"] is True\n\n\ndef test_ac_4_unknown_id_returns_404(client):\n    assert client.patch(\"/todos/999\", json={\"done\": True}).status_code == 404\n\n\ndef test_ac_5_delete_returns_204_and_removes(client):\n    tid = client.post(\"/todos\", json={\"title\": \"x\"}).json()[\"id\"]\n    assert client.delete(f\"/todos/{tid}\").status_code == 204\n    assert client.get(\"/todos\").json() == []\n"
+  }
+ ],
+ "held_back": [
+  {
+   "path": "tests/test_todos_extra_3.py",
+   "content": "def test_ac_5_delete_unknown_returns_404(client):\n    assert client.delete(\"/todos/12345\").status_code == 404\n"
+  }
+ ]
+}

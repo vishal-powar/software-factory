@@ -1,0 +1,1 @@
+{"approve": true, "findings": [{"rule_id": "SF-API-03", "severity": "minor", "file": "app/routes/todos.py", "line": 1, "issue": "mock review: fine, consider a docstring per endpoint"}]}

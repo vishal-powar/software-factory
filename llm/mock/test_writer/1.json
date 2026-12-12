@@ -1,0 +1,14 @@
+{
+ "files": [
+  {
+   "path": "tests/test_todos_1.py",
+   "content": "def test_ac_1_create_returns_201_with_todo(client):\n    r = client.post(\"/todos\", json={\"title\": \"buy milk\"})\n    assert r.status_code == 201\n    body = r.json()\n    assert body[\"title\"] == \"buy milk\" and body[\"done\"] is False and isinstance(body[\"id\"], int)\n"
+  }
+ ],
+ "held_back": [
+  {
+   "path": "tests/test_todos_extra_1.py",
+   "content": "def test_ac_1_create_two_todos_get_different_ids(client):\n    a = client.post(\"/todos\", json={\"title\": \"a\"}).json()\n    b = client.post(\"/todos\", json={\"title\": \"b\"}).json()\n    assert a[\"id\"] != b[\"id\"]\n"
+  }
+ ]
+}

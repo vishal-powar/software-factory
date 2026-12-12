@@ -1,0 +1,50 @@
+{
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Todo model and SQLite storage",
+      "criteria": [
+        "AC-1"
+      ],
+      "files": [
+        "app/models.py",
+        "app/db.py"
+      ],
+      "part": "backend",
+      "status": "waiting",
+      "attempts": 0,
+      "stuck_reason": null
+    },
+    {
+      "id": 2,
+      "title": "Create and list endpoints with validation",
+      "criteria": [
+        "AC-1",
+        "AC-2",
+        "AC-3"
+      ],
+      "files": [
+        "app/routes/todos.py"
+      ],
+      "part": "backend",
+      "status": "waiting",
+      "attempts": 0,
+      "stuck_reason": null
+    },
+    {
+      "id": 3,
+      "title": "Mark done and delete endpoints",
+      "criteria": [
+        "AC-4",
+        "AC-5"
+      ],
+      "files": [
+        "app/routes/todos.py"
+      ],
+      "part": "backend",
+      "status": "waiting",
+      "attempts": 0,
+      "stuck_reason": null
+    }
+  ]
+}

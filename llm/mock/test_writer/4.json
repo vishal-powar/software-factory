@@ -1,0 +1,14 @@
+{
+ "files": [
+  {
+   "path": "tests/test_filter.py",
+   "content": "def test_ac_6_filter_done(client):\n    a = client.post(\"/todos\", json={\"title\": \"a\"}).json()[\"id\"]\n    client.post(\"/todos\", json={\"title\": \"b\"})\n    client.patch(f\"/todos/{a}\", json={\"done\": True})\n    r = client.get(\"/todos\", params={\"done\": \"true\"})\n    assert r.status_code == 200 and [t[\"title\"] for t in r.json()] == [\"a\"]\n"
+  }
+ ],
+ "held_back": [
+  {
+   "path": "tests/test_filter_extra.py",
+   "content": "def test_ac_6_filter_not_done(client):\n    client.post(\"/todos\", json={\"title\": \"open\"})\n    r = client.get(\"/todos\", params={\"done\": \"false\"})\n    assert [t[\"title\"] for t in r.json()] == [\"open\"]\n"
+  }
+ ]
+}

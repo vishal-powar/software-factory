@@ -35,5 +35,5 @@ CI order (also `.github/workflows/ci.yml`): `pnpm install` -> `pnpm db:reset` ->
 
 ## UI
 
-New screens use Sunset UI components (`@coditas-ai/sunset-ui`); its agent guide is
-`node_modules/@coditas-ai/sunset-ui/agents/llms.txt`. Do not restyle Sunset components.
+New screens use Sunset UI components (the `sunset-ui` package listed in `apps/web/package.json`); its agent
+guide is `agents/llms.txt` inside that package in `node_modules`. Do not restyle Sunset components.

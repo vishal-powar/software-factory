@@ -57,6 +57,31 @@ def aider_model(entry: str) -> str:
     return PROVIDER_PREFIX.get(provider, "openai/") + model
 
 
+def migration_hint(part_dir: Path, files: list[str]) -> tuple[str, str | None]:
+    """A task that changes a database schema file also needs a migration, but Aider's repo map does not show .sql
+    migrations, so the model never saw them (practice runs 1a6e, 3004: the column was added to schema.ts only and
+    every query failed). Returns (instruction line, latest migration file to read) or ("", None)."""
+    if not any("schema" in Path(f).name.lower() for f in files):
+        return "", None
+    part_dir = Path(part_dir)
+    for d in sorted([*part_dir.rglob("migrations"), *part_dir.rglob("drizzle")]):
+        if not d.is_dir() or "node_modules" in d.parts or ".git" in d.parts:
+            continue
+        sql = sorted(f for f in d.iterdir() if f.is_file() and f.suffix == ".sql")
+        if not sql:
+            continue
+        latest = sql[-1]
+        rel_dir = d.relative_to(part_dir).as_posix()
+        m = re.match(r"(\d+)", latest.name)
+        nxt = f"{int(m.group(1)) + 1:0{len(m.group(1))}d}_<name>.sql" if m else "<next>_<name>.sql"
+        return (f"DATABASE: this project builds its database from the SQL migrations in {rel_dir}/ (latest: "
+                f"{latest.name}). Every schema change (new table or column) also needs a NEW migration file "
+                f"{rel_dir}/{nxt} with the matching SQL (e.g. ALTER TABLE ... ADD COLUMN ...). Never edit an "
+                f"existing migration." + (f" Also add its entry to {rel_dir}/meta/_journal.json." if (d / "meta" / "_journal.json").is_file()
+                                            else ""), latest.relative_to(part_dir).as_posix())
+    return "", None
+
+
 def _tokens(text: str) -> tuple[int, int]:
     sent = recv = 0
     for s, r in re.findall(r"Tokens:\s*([\d.,]+k?)\s*sent,\s*([\d.,]+k?)\s*received", text):
@@ -110,6 +135,10 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
     spec = config("agents")["builder"]
     chain = config("models")["chains"][spec["model_chain"]]
     msg = instruction(task, criteria, conventions, feedback)
+    note, latest = migration_hint(part_dir, files)
+    if note:
+        msg += "\n\n" + note
+        read_files = list(read_files or []) + ([latest] if latest not in (read_files or []) else [])
     existing = [f for f in files if (part_dir / f).exists()]
     from core import guards
     est_all = (len(msg) + sum((part_dir / f).stat().st_size for f in existing + list(read_files or [])

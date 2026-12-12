@@ -183,6 +183,10 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
                      if (part_dir / f).is_file())) // 4 \
             + int(spec.get("map_tokens_existing" if existing_repo else "map_tokens", 1024)) + 1500 \
             + int(spec.get("max_output_tokens", 2500))
+        if not guards.fits(entry, est) and i + 1 < len(chain):
+            log.emit("fallback", phase="build", task=task["id"], role="builder", skipped=entry,
+                     reason=f"prompt too large for this model's per-minute limit (~{est} tokens estimated)")
+            continue
         guards.pace(entry, est, guards.tpm_of(entry), log=log)
         t0 = time.monotonic()
         try:
@@ -214,6 +218,7 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         if applied or (code == 0 and not api_error and not empty):
             return True, out[-3000:]
         last = out[-1500:]
+        guards.note_too_large(entry, out, est)
         if i + 1 < len(chain):
             log.emit("fallback", phase="build", task=task["id"], role="builder", frm=entry, to=chain[i + 1],
                      reason=last[-300:])

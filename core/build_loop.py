@@ -574,6 +574,10 @@ def _write_task_tests(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, crit
     except Exception as e:  # noqa: BLE001 - no tests is not fatal; the gate still guards regressions
         log.emit("edit_errors", phase="build", task=task.id, errors=[f"test writer failed: {e}"[:300]])
     sup.state.extra.setdefault("test_files", {})[str(task.id)] = test_files
+    # which criteria each new test file checks, known now rather than guessed from test names at the end
+    recorded = sup.state.extra.setdefault("test_criteria", {}).setdefault(role, {})
+    for rel in test_files:
+        recorded[rel] = list(task.criteria)
     return test_files
 
 
@@ -971,6 +975,21 @@ def _review(sup, ws: Path, task: st.Task, base: str, criteria: list[dict], attem
     return blocked, review.feedback_text(blockers) if blocked else ""
 
 
+def _recorded_coverage(sup, role: str, pdir: Path, prof: dict, res: StepResult, all_ids: list[str]) -> set[str]:
+    """Criteria covered by the factory's own test files, as recorded when they were written: a file whose tests all
+    ran and passed covers the criteria of its task. Name matching stays as well, so no count can go down
+    (final run fc61: both suites green, coverage shown as 1/12 because the test names had no "ac_<n>")."""
+    out: set[str] = set()
+    whole_suite_ok = prof.get("results") == "exit" and res.total and res.passed == res.total
+    for rel, crits in ((sup.state.extra.get("test_criteria") or {}).get(role) or {}).items():
+        if not (pdir / rel).is_file():
+            continue
+        mine = [ok for t, ok in res.tests.items() if _test_in_file(t, rel)]
+        if (mine and all(mine)) or whole_suite_ok:
+            out |= {c for c in crits if c in all_ids}
+    return out
+
+
 def _criteria_in_test_files(pdir: Path, ids: list[str]) -> set[str]:
     from core.repo import walk
     found: set[str] = set()
@@ -1105,6 +1124,7 @@ def integration(sup) -> None:
             # no per-test report (e.g. ng test): a criterion counts as covered when a test named after it exists
             # in the suite that passed
             covered = _criteria_in_test_files(pdir, all_ids)
+        covered |= _recorded_coverage(sup, role, pdir, prof, res, all_ids)
         already = set((sup.state.extra.get("baseline_failing") or {}).get(role, []))
         old_fail = sum(1 for t, ok in res.tests.items() if not ok and t in already)
         if res.total and res.passed + old_fail == res.total and sup.existing_repo:

@@ -175,3 +175,19 @@ def test_broken_held_back_tests_are_not_kept(monkeypatch, tmp_path):
     assert kept == ["GOOD"]
     assert not list((pdir / "tests").glob("heldback_*"))          # the temporary copies are gone
     assert any(d.get("guard") == "held-back tests load" for t, d in sup.log.events)
+
+
+# ---------------------------------------------------------------- item 5: coverage recorded, not guessed
+def test_coverage_from_recorded_test_files(tmp_path):
+    from types import SimpleNamespace
+    from core import build_loop
+    (tmp_path / "test").mkdir()
+    for f in ("task_1.test.ts", "task_2.test.ts"):
+        (tmp_path / "test" / f).write_text("x", encoding="utf-8")
+    sup = SimpleNamespace(state=SimpleNamespace(extra={"test_criteria": {"backend": {
+        "test/task_1.test.ts": ["AC-3", "AC-4"], "test/task_2.test.ts": ["AC-11"], "test/gone.test.ts": ["AC-1"]}}}))
+    res = build_loop.StepResult(ok=True, tests={"test/task_1.test.ts::plan > works": True,
+                                                "test/task_1.test.ts::plan > best": True,
+                                                "test/task_2.test.ts::approve": False}, passed=2, total=3)
+    got = build_loop._recorded_coverage(sup, "backend", tmp_path, {}, res, ["AC-1", "AC-3", "AC-4", "AC-11"])
+    assert got == {"AC-3", "AC-4"}          # task 2's test fails, the missing file counts for nothing

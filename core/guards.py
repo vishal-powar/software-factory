@@ -127,6 +127,23 @@ def order_by_room(chain: list[str], estimate: int) -> list[str]:
     return [next(ordered) if i in limited else e for i, e in enumerate(chain)]
 
 
+# ---------------------------------------------------------------- slow or hanging models
+# A model that timed out or went silent is put last in its chain for a while (a shared endpoint under load answered
+# in 4-10 minutes on 12 Dec; a hanging call held the attempt for the whole Aider timeout).
+_slow: dict[str, float] = {}             # model -> epoch seconds until which it goes last
+
+
+def note_slow(entry: str, minutes: float = 15.0) -> None:
+    import time
+    _slow[entry] = time.time() + minutes * 60
+
+
+def demote_slow(chain: list[str]) -> list[str]:
+    import time
+    now = time.time()
+    return [e for e in chain if _slow.get(e, 0) <= now] + [e for e in chain if _slow.get(e, 0) > now]
+
+
 # ---------------------------------------------------------------- fit-aware routing (final run 9baa, 12 Dec)
 # Groq rejects a prompt bigger than a model's per-minute limit ("Request too large ... Limit 7000, Requested 14254")
 # after ~70 s of retries. Remember what was rejected and how far our estimate undercounts, and skip models a prompt

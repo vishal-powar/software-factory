@@ -164,7 +164,7 @@ def test_builder_success_detection_does_not_fall_back_after_applied_edit(monkeyp
     monkeypatch.setattr(builder.shutil, "which", lambda _: "aider")
     calls = []
 
-    def fake_run(cmd, cwd, aider_env, timeout=600):
+    def fake_run(cmd, cwd, aider_env, timeout=600, **k):
         calls.append(cmd[2])
         return "Applied edit to app/x.py\nTokens: 3.4k sent, 265 received.", 1, False
     monkeypatch.setattr(builder, "run_aider", fake_run)

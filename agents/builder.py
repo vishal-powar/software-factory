@@ -149,7 +149,8 @@ def _kill_tree(p: subprocess.Popen) -> None:
         p.kill()
 
 
-def run_aider(cmd: list[str], cwd: Path, aider_env: dict, timeout: float = 600) -> tuple[str, int, bool]:
+def run_aider(cmd: list[str], cwd: Path, aider_env: dict, timeout: float = 600,
+              stall: float = 0) -> tuple[str, int, bool]:
     """Run Aider, reading its output as it comes. Returns (output, exit code, cut_short).
 
     cut_short=True: the provider rejected the prompt as too large and we stopped Aider at once instead of letting
@@ -161,23 +162,29 @@ def run_aider(cmd: list[str], cwd: Path, aider_env: dict, timeout: float = 600) 
     lines: list[str] = []
     hit = threading.Event()
 
+    last_out = [time.monotonic()]
+
     def read() -> None:
         for line in p.stdout:
             lines.append(line)
+            last_out[0] = time.monotonic()
             if not hit.is_set() and _too_large_line(line):
                 hit.set()
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
     deadline = time.monotonic() + timeout
-    timed_out = False
+    timed_out = stalled = False
     while p.poll() is None:
         if hit.wait(0.2):
             break
         if time.monotonic() > deadline:
             timed_out = True
             break
+        if stall and time.monotonic() - last_out[0] > stall:
+            stalled = True
+            break
     cut = hit.is_set() and p.poll() is None
-    if cut or timed_out:
+    if cut or timed_out or stalled:
         _kill_tree(p)
     try:
         p.wait(timeout=10)
@@ -187,6 +194,8 @@ def run_aider(cmd: list[str], cwd: Path, aider_env: dict, timeout: float = 600) 
     out = "".join(lines)
     if timed_out:
         return out + f"\nAider timed out after {int(timeout)}s", -1, False
+    if stalled:
+        return out + f"\nAider stalled: no output for {int(stall)}s (the model is hanging); timed out", -1, False
     if cut:
         out += "\n[factory] stopped Aider after the first 'request too large' rejection: the same prompt cannot fit\n"
         return out, -1, True
@@ -228,7 +237,8 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         msg = instruction(task, criteria, conventions, _short(feedback, lv["fb"])) + ("\n\n" + note if note else "")
         sizes = {e: request_tokens(part_dir, msg, existing, lv["read"], lv["map"], reserved_output(e, spec))
                  for e in usable}
-        fitting = [e for e in guards.order_by_room(usable, max(sizes.values() or [0])) if guards.fits(e, sizes[e])]
+        fitting = [e for e in guards.demote_slow(guards.order_by_room(usable, max(sizes.values() or [0])))
+                   if guards.fits(e, sizes[e])]
         if fitting:
             chosen = (n, lv, msg, sizes, fitting)
             break
@@ -265,6 +275,7 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
                str(lv["map"]),
                *[a for f in (read_files or []) if (part_dir / f).exists() for a in ("--read", f)],
                "--model-settings-file", str(_model_settings(aider_model(entry), spec)),
+               "--timeout", str(int(spec.get("request_timeout_seconds", 240))),
                *existing]
         # BROWSER: a harmless command, so Aider cannot open Groq/Aider help pages in the user's browser on a 429
         aider_env = {**os.environ, "PYTHONIOENCODING": "utf-8",
@@ -282,7 +293,10 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
             continue
         guards.pace(entry, est, guards.tpm_of(entry), log=log)
         t0 = time.monotonic()
-        out, code, cut = run_aider(cmd, part_dir, aider_env, timeout=int(max(30, ends - time.monotonic())))
+        out, code, cut = run_aider(cmd, part_dir, aider_env, timeout=int(max(30, ends - time.monotonic())),
+                                   stall=float(spec.get("stall_seconds", 300)))
+        if "timed out" in out[-300:] or "Timeout" in out[-2000:]:
+            guards.note_slow(entry)              # slow or hanging: last in the chain for a while
         sent, recv = _tokens(out)
         guards.record(entry, sent + recv)
         if out.count("Tokens:") == 1 and sent:   # one model call: learn how far our size estimate is off

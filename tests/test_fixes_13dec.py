@@ -395,7 +395,7 @@ def _builder_env(monkeypatch, sizes_by_map):
     monkeypatch.setattr(guards, "pace", lambda *a, **k: 0.0)
     monkeypatch.setattr(builder, "request_tokens", lambda pdir, msg, f, r, map_tokens, reserved: sizes_by_map(map_tokens))
     cmds = []
-    monkeypatch.setattr(builder, "run_aider", lambda cmd, cwd, env, timeout=600: (
+    monkeypatch.setattr(builder, "run_aider", lambda cmd, cwd, env, timeout=600, **k: (
         cmds.append(cmd) or ("Applied edit to x\nTokens: 3.0k sent, 200 received.", 0, False)))
     monkeypatch.setattr("core.trail.save_prompt", lambda *a, **k: None)
     return builder, cmds
@@ -549,7 +549,7 @@ def test_smallest_fits_judges_the_smallest_prompt(monkeypatch, tmp_path):
 def test_aider_gets_only_the_time_left(monkeypatch, tmp_path):
     builder, cmds = _builder_env(monkeypatch, lambda m: 3000)
     seen = []
-    monkeypatch.setattr(builder, "run_aider", lambda cmd, cwd, env, timeout=600: (
+    monkeypatch.setattr(builder, "run_aider", lambda cmd, cwd, env, timeout=600, **k: (
         seen.append(timeout) or ("Applied edit to x\nTokens: 3.0k sent, 200 received.", 0, False)))
     ok, _ = builder.build_task(tmp_path, {"id": 1, "title": "t"}, [], "", None, [], log=_Log(), attempt=1,
                                timeout=200)
@@ -660,3 +660,37 @@ def test_builder_puts_another_model_first(monkeypatch, tmp_path):
                        avoid_model="qwen/qwen3.8-27b")
     assert "qwen" not in cmds[0][cmds[0].index("--model") + 1]
     assert builder.LAST_MODEL[7] != "qwen/qwen3.8-27b"
+
+
+# ---------------------------------------------------------------- item 20: slow or hanging model
+def test_slow_models_go_last(monkeypatch):
+    from core import guards
+    monkeypatch.setattr(guards, "_slow", {})
+    guards.note_slow("a:m")
+    assert guards.demote_slow(["a:m", "b:m", "c:m"]) == ["b:m", "c:m", "a:m"]
+
+
+def test_run_aider_stops_a_silent_process(tmp_path):
+    import sys
+    import time
+    from agents import builder
+    t0 = time.monotonic()
+    out, code, cut = builder.run_aider([sys.executable, "-c", "print('hi', flush=True); import time; time.sleep(60)"],
+                                       tmp_path, {}, timeout=60, stall=2)
+    assert code == -1 and "stalled" in out and time.monotonic() - t0 < 20
+
+
+def test_gateway_moves_on_after_a_timeout(monkeypatch):
+    import httpx
+    from core import guards
+    ok = _Resp(200, data={"choices": [{"message": {"content": "{}"}}], "usage": {}})
+
+    def resp(model, n):
+        if n == 1:
+            raise httpx.ReadTimeout("slow")
+        return ok
+    gateway, calls = _gateway_env(monkeypatch, resp)
+    monkeypatch.setattr(guards, "_slow", {})
+    gateway.call_model("planner", [{"role": "user", "content": "hi"}], log=_Log(), agent="t")
+    assert len(calls) == 2
+    assert guards._slow

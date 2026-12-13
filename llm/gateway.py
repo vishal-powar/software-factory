@@ -84,7 +84,7 @@ def call_model(chain: str, messages: list[dict], *, log: EventLog, agent: str,
     entries = config("models")["chains"][chain]
     from core import guards as _g
     est0 = sum(len(str(m.get("content", ""))) for m in messages) // 4 + 1500
-    entries = _g.order_by_room(entries, est0)               # a model with room this minute goes first
+    entries = _g.demote_slow(_g.order_by_room(entries, est0))  # room this minute first; slow models last
     # skip models this request cannot fit (their per-request limit, or one the API stated before): calling them only
     # earns a "Request too large" after retries (same rule as the builder, agents/builder.py)
     for e in [e for e in entries if _g.exhausted(e)]:
@@ -166,6 +166,11 @@ def call_model(chain: str, messages: list[dict], *, log: EventLog, agent: str,
                 from core.trail import save_prompt
                 save_prompt(log, agent, task, entry, messages, text)
                 return text
+            except httpx.TimeoutException as e:
+                # a hanging model: a second try would hang as long again; next model now, this one goes last
+                guards.note_slow(entry)
+                last_error = f"{entry}: timed out after {gw.get('timeout_seconds', 120)} s ({e})"
+                failures = 99
             except (httpx.HTTPError, KeyError, ValueError) as e:
                 failures += 1
                 last_error = f"{entry}: {e}"

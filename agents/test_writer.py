@@ -22,8 +22,8 @@ def write_tests(part_dir: Path, task: dict, criteria: list[dict], example_test: 
     out = run_agent("test_writer", {
         "task": task, "criteria": criteria, "example_test": example_test, "conventions": conventions,
         "existing_tests": existing_tests or "(none found)",
-        "feedback": ("Your previous tests did not even run. Fix these errors (import everything you use):\n"
-                     + feedback) if feedback else "",
+        "feedback": ("Your previous tests must be fixed before anything is built. Fix exactly this (and import "
+                     "everything you use):\n" + feedback) if feedback else "",
     }, log=log, phase="build", task=task["id"])
     visible = [f for f in out.get("files", []) if _safe(f.get("path", ""))]
     held = [f for f in out.get("held_back", []) if _safe(f.get("path", ""))]

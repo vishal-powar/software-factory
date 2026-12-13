@@ -546,6 +546,17 @@ def _write_task_tests(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, crit
                                       "the routes the code defines and the project's test helpers). Fix them:\n- "
                                       + "\n- ".join(bad_calls[:10]))
                         continue
+                from core import test_review
+                weak = test_review.review(sup, task, criteria, pdir, test_files)
+                if weak:
+                    log.emit("guard", phase="build", task=task.id, guard="test review",
+                             what=f"{len(weak)} weak spot(s) in the new tests"
+                                  + ("; sent back to the test writer" if t_try == 1 else "; kept (second try)")
+                                  + ": " + "; ".join(weak[:3])[:400])
+                    if t_try == 1:
+                        feedback_t = ("A reviewer found that a WRONG implementation would still pass these tests. "
+                                      "Make them check the real result:\n- " + "\n- ".join(weak[:8]))
+                        continue
                 results = _pre_build_results(pdir, prof, test_files)
                 passing = _passing_too_early(sup, task, results)
                 if not passing:

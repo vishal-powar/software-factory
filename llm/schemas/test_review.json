@@ -1,0 +1,1 @@
+{"type": "object", "required": ["weak"], "properties": {"weak": {"type": "array"}}}

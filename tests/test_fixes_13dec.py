@@ -358,3 +358,23 @@ def test_contract_failure_never_stops_the_run(monkeypatch, tmp_path):
         raise RuntimeError("all models failed")
     monkeypatch.setattr(base, "run_agent", boom)
     assert contract.make(sup) == {} and contract.text_for(sup.rd) == ""
+
+
+# ---------------------------------------------------------------- item 11: test review before the build
+def test_weak_patterns_find_self_reported_flags_and_empty_checks():
+    from core.test_review import weak_patterns
+    fc61 = ("expect(body.plan.safetySatisfied).toBe(true);\n"
+            "expect(typeof plan.netRevenueUsd).toBe(\"number\");\nexpect(plan.netRevenueUsd).toBeGreaterThanOrEqual(0);\n")
+    crit = [{"id": "AC-4", "text": "The generated plan maximises net revenue"}]
+    found = weak_patterns(fc61, crit)
+    assert len(found) == 4, found                      # flag, typeof, >= 0, no exact answer for "maximises"
+    good = "expect(plan.tanks[0].orderReference).toBe('HIGH');\nexpect(plan.netRevenueUsd).toBe(1800);\n"
+    assert weak_patterns(good, crit) == []
+
+
+def test_weak_tests_go_back_once(monkeypatch, tmp_path):
+    build_loop, calls, pdir, prof = _setup_writer(monkeypatch, tmp_path, pass_before=False)
+    from core import test_review
+    monkeypatch.setattr(test_review, "review", lambda *a, **k: ["x: passes for anything"])
+    files = build_loop._write_task_tests(_fake_sup(tmp_path), pdir, pdir, prof, _task(), [{"id": "AC-1", "text": "x"}], "")
+    assert calls["writer"] == 2 and "WRONG implementation" in calls["feedback"] and files == ["tests/test_task_1.py"]

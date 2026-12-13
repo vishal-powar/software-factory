@@ -378,3 +378,56 @@ def test_weak_tests_go_back_once(monkeypatch, tmp_path):
     monkeypatch.setattr(test_review, "review", lambda *a, **k: ["x: passes for anything"])
     files = build_loop._write_task_tests(_fake_sup(tmp_path), pdir, pdir, prof, _task(), [{"id": "AC-1", "text": "x"}], "")
     assert calls["writer"] == 2 and "WRONG implementation" in calls["feedback"] and files == ["tests/test_task_1.py"]
+
+
+# ---------------------------------------------------------------- item 12: smaller prompt when nothing fits
+def _builder_env(monkeypatch, sizes_by_map):
+    from agents import builder
+    from core import guards
+    monkeypatch.setattr(builder, "mock_llm", lambda: False)
+    monkeypatch.setattr(builder.shutil, "which", lambda name: "aider")
+    for k in ("GROQ_API_KEY", "GROQ_API_KEY_2", "GROQ_API_KEY_3"):
+        monkeypatch.setenv(k, "test-key")
+    monkeypatch.setattr(guards, "_too_large", {})
+    monkeypatch.setattr(guards, "_ratio", [1.0])
+    monkeypatch.setattr(guards, "_recent", {})
+    monkeypatch.setattr(guards, "pace", lambda *a, **k: 0.0)
+    monkeypatch.setattr(builder, "request_tokens", lambda pdir, msg, f, r, map_tokens, reserved: sizes_by_map(map_tokens))
+    cmds = []
+    monkeypatch.setattr(builder, "run_aider", lambda cmd, cwd, env, timeout=600: (
+        cmds.append(cmd) or ("Applied edit to x\nTokens: 3.0k sent, 200 received.", 0, False)))
+    monkeypatch.setattr("core.trail.save_prompt", lambda *a, **k: None)
+    return builder, cmds
+
+
+def test_builder_steps_down_to_a_prompt_that_fits(monkeypatch, tmp_path):
+    builder, cmds = _builder_env(monkeypatch, lambda m: 4000 if m == 0 else 20000)
+    log = _Log()
+    ok, out = builder.build_task(tmp_path, {"id": 1, "title": "t"}, [], "", "x" * 9000, [], log=log, attempt=1,
+                                 existing_repo=True, read_files=[])
+    assert ok and len(cmds) == 1
+    assert cmds[0][cmds[0].index("--map-tokens") + 1] == "0"
+    assert any(d.get("guard") == "prompt shrunk" for t, d in log.events)
+    msg = cmds[0][cmds[0].index("--message") + 1]
+    assert "rest of the failure output trimmed" in msg and len(msg) < 3000
+
+
+def test_builder_says_when_no_model_can_fit(monkeypatch, tmp_path):
+    builder, cmds = _builder_env(monkeypatch, lambda m: 50000)
+    ok, out = builder.build_task(tmp_path, {"id": 1, "title": "t"}, [], "", None, [], log=_Log(), attempt=1)
+    assert not ok and out.startswith("NO_MODEL_FITS") and cmds == []
+
+
+def test_reserved_output_counts_the_bigger_gpt_oss_reply():
+    from agents import builder
+    assert builder.reserved_output("groq:openai/gpt-oss-120b", {"max_output_tokens": 2000}) == 3000
+    assert builder.reserved_output("groq:qwen/qwen3.8-27b", {"max_output_tokens": 2000}) == 2000
+
+
+def test_calibration_learns_both_ways(monkeypatch):
+    from core import guards
+    monkeypatch.setattr(guards, "_ratio", [1.0])
+    guards.calibrate(1000, 1500)
+    assert guards._ratio[0] == 1.5                       # an undercount is learnt at once
+    guards.calibrate(1000, 1000)
+    assert 1.0 < guards._ratio[0] < 1.5                  # an overcount only slowly

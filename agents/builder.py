@@ -204,36 +204,51 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         return False, "Aider is not installed (run setup.ps1 / setup.sh)"
     spec = config("agents")["builder"]
     chain = config("models")["chains"][spec["model_chain"]]
-    msg = instruction(task, criteria, conventions, feedback)
     note, latest = migration_hint(part_dir, files)
     if note:
-        msg += "\n\n" + note
         read_files = list(read_files or []) + ([latest] if latest not in (read_files or []) else [])
     existing = [f for f in files if (part_dir / f).exists()]
     from core import guards
-    est_all = (len(msg) + sum((part_dir / f).stat().st_size for f in existing + list(read_files or [])
-                     if (part_dir / f).is_file())) // 4 \
-        + int(spec.get("map_tokens_existing" if existing_repo else "map_tokens", 1024)) + 1500 \
-        + int(spec.get("max_output_tokens", 2000))
-    chain = [e for e in guards.order_by_room(chain, est_all) if not e.startswith("ollama:")] + \
-        [e for e in chain if e.startswith("ollama:")]                # a model with room this minute goes first
+    base_map = int(spec.get("map_tokens_existing", 2048) if existing_repo else spec.get("map_tokens", 1024))
+    usable = [e for e in chain if _usable(e, log, task["id"])]
+    if not usable:
+        return False, "no builder model can be used (no API key set for any model in the coder chain)"
+    # step down instead of hammering an API that must refuse: full prompt, then a smaller repo map and no reference
+    # files, then no repo map and short feedback (Groq rejected all 19 builder calls of the 12 Dec run as too large)
+    levels = [{"map": base_map, "read": list(read_files or []), "fb": 3500},
+              {"map": min(base_map, 256), "read": [latest] if latest else [], "fb": 1800},
+              {"map": 0, "read": [], "fb": 900}]
+    chosen = None
+    for n, lv in enumerate(levels):
+        msg = instruction(task, criteria, conventions, _short(feedback, lv["fb"])) + ("\n\n" + note if note else "")
+        sizes = {e: request_tokens(part_dir, msg, existing, lv["read"], lv["map"], reserved_output(e, spec))
+                 for e in usable}
+        fitting = [e for e in guards.order_by_room(usable, max(sizes.values() or [0])) if guards.fits(e, sizes[e])]
+        if fitting:
+            chosen = (n, lv, msg, sizes, fitting)
+            break
+    if chosen is None:
+        smallest = min(sizes.values() or [0])
+        why = (f"NO_MODEL_FITS: even the smallest prompt (~{smallest} tokens with the reply reserved) is larger than "
+               f"every model's per-request limit; the task is too big for one request")
+        log.emit("fallback", phase="build", task=task["id"], role="builder", skipped=",".join(usable) or "-",
+                 reason=why)
+        return False, why
+    n, lv, msg, sizes, chain = chosen
+    read_files = lv["read"]
+    if n:
+        log.emit("guard", phase="build", task=task["id"], guard="prompt shrunk",
+                 what=f"no model could take the full prompt; level {n}: repo map {lv['map']}, "
+                      f"{len(read_files)} reference file(s), feedback cut to {lv['fb']} chars "
+                      f"(~{min(sizes[e] for e in chain)} tokens)")
     last = ""
     for i, entry in enumerate(chain):
         provider = entry.split(":", 1)[0]
-        key_env = config("models")["providers"][provider].get("key_env")
-        if key_env and not env(key_env):
-            log.emit("fallback", phase="build", task=task["id"], role="builder", skipped=entry,
-                     reason=f"no API key ({key_env})")
-            continue
-        if provider == "ollama" and not ollama_running():
-            log.emit("fallback", phase="build", task=task["id"], role="builder", skipped=entry,
-                     reason="Ollama is not running on this machine")
-            continue
         cmd = ["aider", "--model", aider_model(entry), "--message", msg, "--yes-always", "--no-auto-commits",
                "--no-dirty-commits", "--no-show-model-warnings", "--no-check-update", "--no-analytics",
                "--no-pretty", "--no-stream", "--no-auto-lint", "--no-auto-test", "--no-suggest-shell-commands",
                "--edit-format", spec.get("edit_format", "diff"), "--map-tokens",
-               str(spec.get("map_tokens_existing", 2048) if existing_repo else spec.get("map_tokens", 1024)),
+               str(lv["map"]),
                *[a for f in (read_files or []) if (part_dir / f).exists() for a in ("--read", f)],
                "--model-settings-file", str(_model_settings(aider_model(entry), spec)),
                *existing]
@@ -246,12 +261,8 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
             from llm.gateway import provider_endpoint
             base, key = provider_endpoint(provider)
             aider_env.update(OPENAI_API_BASE=base, OPENAI_API_KEY=key or "none")
-        from core import guards
-        est = (len(msg) + sum((part_dir / f).stat().st_size for f in existing + list(read_files or [])
-                     if (part_dir / f).is_file())) // 4 \
-            + int(spec.get("map_tokens_existing" if existing_repo else "map_tokens", 1024)) + 1500 \
-            + int(spec.get("max_output_tokens", 2500))
-        if not guards.fits(entry, est) and i + 1 < len(chain):
+        est = sizes[entry]
+        if not guards.fits(entry, est):          # a rejection earlier in this loop may have taught us its real limit
             log.emit("fallback", phase="build", task=task["id"], role="builder", skipped=entry,
                      reason=f"prompt too large for this model's per-minute limit (~{est} tokens estimated)")
             continue
@@ -260,6 +271,8 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         out, code, cut = run_aider(cmd, part_dir, aider_env, timeout=600)
         sent, recv = _tokens(out)
         guards.record(entry, sent + recv)
+        if out.count("Tokens:") == 1 and sent:   # one model call: learn how far our size estimate is off
+            guards.calibrate(est - reserved_output(entry, spec), sent)
         from core.trail import save_prompt
         save_prompt(log, "builder", task.get("id") if isinstance(task, dict) else getattr(task, "id", None),
                     entry, "Aider instruction:\n\n" + msg + "\n\nFiles: " + " ".join(files), out[-20000:])
@@ -285,6 +298,40 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
             log.emit("fallback", phase="build", task=task["id"], role="builder", frm=entry, to=chain[i + 1],
                      reason=last[-300:], **({"fail_fast": True} if cut else {}))
     return False, last
+
+
+def reserved_output(entry: str, spec: dict) -> int:
+    """Output tokens Aider asks for (see _model_settings): Groq counts them against the limit with the prompt."""
+    n = int(spec.get("max_output_tokens", 2500))
+    return max(3000, n) if "gpt-oss" in entry else n
+
+
+def request_tokens(part_dir: Path, msg: str, files: list[str], read_files: list[str], map_tokens: int,
+                   reserved: int) -> int:
+    """Estimated size of one builder request as the provider counts it: instruction + files + repo map + Aider's own
+    system prompt (~1500) + the reserved reply. Rough (chars / 4); guards.fits() applies the calibrated ratio."""
+    size = sum((part_dir / f).stat().st_size for f in list(files) + list(read_files) if (part_dir / f).is_file())
+    return (len(msg) + size) // 4 + map_tokens + 1500 + reserved
+
+
+def _short(feedback: str | None, limit: int) -> str | None:
+    """Failure feedback kept to a size: the start holds the lint/build errors and the failing tests."""
+    if not feedback or len(feedback) <= limit:
+        return feedback
+    return feedback[:limit] + "\n... (rest of the failure output trimmed)"
+
+
+def _usable(entry: str, log: EventLog, task_id) -> bool:
+    provider = entry.split(":", 1)[0]
+    key_env = (config("models")["providers"].get(provider) or {}).get("key_env")
+    if key_env and not env(key_env):
+        log.emit("fallback", phase="build", task=task_id, role="builder", skipped=entry, reason=f"no API key ({key_env})")
+        return False
+    if provider == "ollama" and not ollama_running():
+        log.emit("fallback", phase="build", task=task_id, role="builder", skipped=entry,
+                 reason="Ollama is not running on this machine")
+        return False
+    return True
 
 
 def _mock_build(part_dir: Path, task: dict, *, log: EventLog, attempt: int) -> tuple[bool, str]:

@@ -146,6 +146,14 @@ def note_too_large(entry: str, output: str, estimate: int) -> bool:
     return True
 
 
+def calibrate(estimated_prompt: int, actual_prompt: int) -> None:
+    """Learn from a real call how far the chars/4 estimate is off (both ways, smoothed, never below 0.8)."""
+    if estimated_prompt <= 0 or actual_prompt <= 0:
+        return
+    r = actual_prompt / estimated_prompt
+    _ratio[0] = max(0.8, 0.7 * _ratio[0] + 0.3 * r) if r < _ratio[0] else max(_ratio[0], r)
+
+
 def fits(entry: str, estimate: int) -> bool:
     """False when this prompt cannot fit the model's per-minute limit (so calling it only wastes time)."""
     cap = _too_large.get(entry) or min([v for v in (tpm_of(entry), itpm_of(entry)) if v] or [0]) or None

@@ -160,6 +160,64 @@ def fits(entry: str, estimate: int) -> bool:
     return not cap or estimate * _ratio[0] <= cap
 
 
+# ---------------------------------------------------------------- daily limit (tokens/requests per day)
+# A 429 "Rate limit reached ... tokens per day (TPD) ... Please try again in 1h2m3.5s" means the model+key is used up
+# until then: skip it instead of waiting and retrying every call. Saved to runs/_daily_limits.json so a resumed or
+# next run on this machine knows too.
+_exhausted: dict[str, float] = {}        # model -> epoch seconds when it may be used again
+
+
+def _limits_file():
+    from core.settings import ROOT, config
+    return ROOT / config("factory")["paths"]["runs"] / "_daily_limits.json"
+
+
+def _load_exhausted() -> None:
+    import json
+    import time
+    try:
+        data = json.loads(_limits_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    now = time.time()
+    for k, v in (data or {}).items():
+        if isinstance(v, (int, float)) and v > now:
+            _exhausted[k] = max(_exhausted.get(k, 0), float(v))
+
+
+def _wait_seconds(text: str) -> float:
+    m = re.search(r"try again in\s+((?:\d+(?:\.\d+)?[hms]\s*)+)", text or "", re.I)
+    if not m:
+        return 3600.0
+    total = 0.0
+    for n, unit in re.findall(r"(\d+(?:\.\d+)?)([hms])", m.group(1)):
+        total += float(n) * {"h": 3600, "m": 60, "s": 1}[unit]
+    return total or 3600.0
+
+
+def note_daily_limit(entry: str, text: str) -> bool:
+    """Record a daily-limit refusal. True when text was one."""
+    import json
+    import time
+    if not re.search(r"per day|\bTPD\b|\bRPD\b|daily", text or "", re.I):
+        return False
+    _exhausted[entry] = time.time() + _wait_seconds(text)
+    try:
+        f = _limits_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(_exhausted), encoding="utf-8")
+    except OSError:
+        pass
+    return True
+
+
+def exhausted(entry: str) -> bool:
+    import time
+    if not _exhausted:
+        _load_exhausted()
+    return _exhausted.get(entry, 0) > time.time()
+
+
 def itpm_of(entry: str) -> int | None:
     from core.settings import config
     return ((config("models").get("limits") or {}).get(entry) or {}).get("itpm")

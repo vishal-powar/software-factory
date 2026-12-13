@@ -389,6 +389,7 @@ def _builder_env(monkeypatch, sizes_by_map):
     for k in ("GROQ_API_KEY", "GROQ_API_KEY_2", "GROQ_API_KEY_3"):
         monkeypatch.setenv(k, "test-key")
     monkeypatch.setattr(guards, "_too_large", {})
+    monkeypatch.setattr(guards, "_exhausted", {"-": 0})
     monkeypatch.setattr(guards, "_ratio", [1.0])
     monkeypatch.setattr(guards, "_recent", {})
     monkeypatch.setattr(guards, "pace", lambda *a, **k: 0.0)
@@ -452,6 +453,7 @@ def _gateway_env(monkeypatch, responses):
     for k in ("GROQ_API_KEY", "GROQ_API_KEY_2", "GROQ_API_KEY_3"):
         monkeypatch.setenv(k, "test-key")
     monkeypatch.setattr(guards, "_too_large", {})
+    monkeypatch.setattr(guards, "_exhausted", {"-": 0})
     monkeypatch.setattr(guards, "_ratio", [1.0])
     monkeypatch.setattr(guards, "_recent", {})
     monkeypatch.setattr(guards, "pace", lambda *a, **k: 0.0)
@@ -484,3 +486,32 @@ def test_gateway_moves_on_at_once_on_request_too_large(monkeypatch):
     assert len(calls) == 2                                     # no waiting and retrying the same model
     from core import guards
     assert any(v == 8000 for v in guards._too_large.values())
+
+
+# ---------------------------------------------------------------- item 14: daily quota
+def test_daily_limit_is_noted_saved_and_skipped(monkeypatch, tmp_path):
+    from core import guards
+    monkeypatch.setattr(guards, "_exhausted", {})
+    monkeypatch.setattr(guards, "_limits_file", lambda: tmp_path / "_daily_limits.json")
+    msg = ("Rate limit reached for model `qwen` on tokens per day (TPD): Limit 200000, Used 199000. "
+           "Please try again in 1h2m3.5s.")
+    assert guards.note_daily_limit("groq:q", msg)
+    assert guards.exhausted("groq:q") and not guards.exhausted("groq2:q")
+    assert 3700 < guards._exhausted["groq:q"] - __import__("time").time() <= 3724
+    assert not guards.note_daily_limit("groq:q", "Rate limit reached on tokens per minute (TPM)")
+    guards._exhausted.clear()
+    assert guards.exhausted("groq:q")                       # loaded back from the file
+
+
+def test_gateway_moves_on_at_once_on_a_daily_limit(monkeypatch, tmp_path):
+    from core import guards
+    ok = _Resp(200, data={"choices": [{"message": {"content": "{}"}}], "usage": {}})
+    tpd = _Resp(429, text="Rate limit reached on tokens per day (TPD). Please try again in 20m.")
+    gateway, calls = _gateway_env(monkeypatch, lambda model, n: tpd if n == 1 else ok)
+    monkeypatch.setattr(guards, "_exhausted", {})
+    monkeypatch.setattr(guards, "_limits_file", lambda: tmp_path / "_daily_limits.json")
+    gateway.call_model("planner", [{"role": "user", "content": "hi"}], log=_Log(), agent="t")
+    assert len(calls) == 2 and guards.exhausted("groq:openai/gpt-oss-120b")
+    log = _Log()
+    gateway.call_model("planner", [{"role": "user", "content": "hi"}], log=log, agent="t")
+    assert any("daily limit" in d.get("reason", "") for t, d in log.events)   # skipped without a call

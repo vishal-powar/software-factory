@@ -192,6 +192,21 @@ class Supervisor:
             n += 1
             stop.wait(5)
 
+    def _quota_check(self) -> None:
+        """Before the run: warn when the build models' daily tokens left (this machine's runs, per key) are less than
+        a typical run needs. Only a notice: the run goes on and falls back across keys and models."""
+        from core.settings import mock_llm
+        if mock_llm():
+            return
+        try:
+            from core.quota import runs_left, usage
+            n = runs_left(usage())
+        except Exception:  # noqa: BLE001 - a check, never a reason to stop
+            return
+        if n is not None and n < 1:
+            self.log.emit("notice", phase="intake", what=f"daily quota low: about {n} of a typical run left on the "
+                                                         f"build models (factory.py quota for details)")
+
     def run(self) -> str:
         stop = threading.Event()
         threading.Thread(target=self._heartbeat, args=(stop,), daemon=True).start()
@@ -225,6 +240,7 @@ class Supervisor:
         self.state.status = "running"
         self.save()
         self.log.emit("run_start", mode=self.state.mode, resumed=resumed)
+        self._quota_check()
         if not resumed:
             self._record_settings()
         status = "done"

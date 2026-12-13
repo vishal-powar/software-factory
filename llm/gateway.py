@@ -87,6 +87,9 @@ def call_model(chain: str, messages: list[dict], *, log: EventLog, agent: str,
     entries = _g.order_by_room(entries, est0)               # a model with room this minute goes first
     # skip models this request cannot fit (their per-request limit, or one the API stated before): calling them only
     # earns a "Request too large" after retries (same rule as the builder, agents/builder.py)
+    for e in [e for e in entries if _g.exhausted(e)]:
+        log.emit("fallback", phase=phase, task=task, role=agent, skipped=e, reason="daily limit used up until reset")
+        entries = [x for x in entries if x != e]
     too_big = [e for e in entries if not _g.fits(e, est0)]
     for e in too_big:
         log.emit("fallback", phase=phase, task=task, role=agent, skipped=e,
@@ -130,6 +133,10 @@ def call_model(chain: str, messages: list[dict], *, log: EventLog, agent: str,
                     guards.note_too_large(entry, r.text, est)
                     last_error = f"{entry}: HTTP {r.status_code}: {r.text[:300]}"
                     failures = 99
+                    break
+                if r.status_code == 429 and guards.note_daily_limit(entry, r.text):
+                    last_error = f"{entry}: daily limit reached: {r.text[:200]}"
+                    failures = 99                  # used up for hours: the next model, not a wait
                     break
                 if r.status_code == 429:
                     wait = min(float(r.headers.get("retry-after", "5") or 5), gw.get("max_backoff_seconds", 30))

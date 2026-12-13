@@ -211,6 +211,10 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
     from core import guards
     base_map = int(spec.get("map_tokens_existing", 2048) if existing_repo else spec.get("map_tokens", 1024))
     usable = [e for e in chain if _usable(e, log, task["id"])]
+    for e in [e for e in usable if guards.exhausted(e)]:
+        log.emit("fallback", phase="build", task=task["id"], role="builder", skipped=e,
+                 reason="daily limit used up until reset")
+        usable.remove(e)
     if not usable:
         return False, "no builder model can be used (no API key set for any model in the coder chain)"
     # step down instead of hammering an API that must refuse: full prompt, then a smaller repo map and no reference
@@ -294,6 +298,8 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
             return True, out[-3000:]
         last = out[-1500:]
         guards.note_too_large(entry, out, est)
+        if "RateLimitError" in out:
+            guards.note_daily_limit(entry, out)
         if i + 1 < len(chain):
             log.emit("fallback", phase="build", task=task["id"], role="builder", frm=entry, to=chain[i + 1],
                      reason=last[-300:], **({"fail_fast": True} if cut else {}))

@@ -561,3 +561,51 @@ def test_no_attempt_starts_without_time_to_finish(monkeypatch):
     monkeypatch.setattr(build_loop, "config", lambda name: {"budgets": {"reserve_minutes": 6,
                                                                          "min_attempt_seconds": 180}})
     assert build_loop._reserve_s() == 360 and build_loop._min_attempt_s() == 180
+
+
+# ---------------------------------------------------------------- item 17: resume keeps the deadline and resets
+def _sup_for_time(tmp_path, monkeypatch, status, phases, saved=None, opts=None):
+    import json as _j
+    from types import SimpleNamespace
+    from core import supervisor
+    from core.guard import Guard
+    rd = tmp_path / "run"
+    rd.mkdir(exist_ok=True)
+    (rd / "options.json").write_text(_j.dumps(opts or {"minutes": 60}), encoding="utf-8")
+    sup = supervisor.Supervisor.__new__(supervisor.Supervisor)
+    sup.rd = rd
+    sup.state = SimpleNamespace(extra={"deadline": saved} if saved else {}, phases_done=phases, status=status)
+    sup.guard = Guard(300, 1, 1, 1)
+    sup._apply_time_options()
+    return sup
+
+
+def test_resume_keeps_the_saved_deadline(tmp_path, monkeypatch):
+    import time
+    first = _sup_for_time(tmp_path, monkeypatch, "created", [])
+    saved = first.state.extra["deadline"]
+    assert 3590 < first.guard.time_left() <= 3600
+    saved = {**saved, "epoch": time.time() + 600}          # 50 minutes of the hour were used before the crash
+    again = _sup_for_time(tmp_path, monkeypatch, "running", ["intake", "plan"], saved)
+    assert 590 < again.guard.time_left() <= 600
+    reopened = _sup_for_time(tmp_path, monkeypatch, "done", ["intake", "plan"], saved)     # change request
+    assert reopened.guard.time_left() > 3500
+    changed = _sup_for_time(tmp_path, monkeypatch, "stopped", ["intake"], saved, {"minutes": 90})
+    assert changed.guard.time_left() > 5000
+
+
+def test_resume_resets_the_workspace_to_green(tmp_path):
+    from types import SimpleNamespace
+    from core import supervisor, state as st
+    ws = _git_repo(tmp_path)
+    (ws / "a.txt").write_text("green", encoding="utf-8")
+    green = _commit_all(ws)
+    (ws / "a.txt").write_text("half-made", encoding="utf-8")
+    (ws / "new.txt").write_text("x", encoding="utf-8")
+    sup = supervisor.Supervisor.__new__(supervisor.Supervisor)
+    sup.log, sup.save = _Log(), lambda: None
+    sup.state = SimpleNamespace(extra={"workspace": str(ws)}, green_sha=green, phases_done=["plan"],
+                                tasks=[st.Task(id=1, title="t", status="building"), st.Task(id=2, title="u", status="done")])
+    sup._resume_workspace()
+    assert (ws / "a.txt").read_text(encoding="utf-8") == "green" and not (ws / "new.txt").exists()
+    assert [t.status for t in sup.state.tasks] == ["waiting", "done"]

@@ -145,6 +145,15 @@ class Supervisor:
                 secs += 86400                  # a deadline just after midnight means tomorrow (e.g. 00:20 at 23:50)
             if secs > 0:
                 self.guard.deadline = min(self.guard.deadline, now + secs)
+        # a run resumed after a crash or a stop keeps the end time it had (saved as wall-clock time), unless the
+        # time options were changed for this start; a finished run reopened by a change request gets a fresh budget
+        sig = json.dumps({k: opts.get(k) for k in ("minutes", "deadline", "time_budget")}, sort_keys=True)
+        saved = self.state.extra.get("deadline") or {}
+        if (saved.get("sig") == sig and self.state.phases_done and saved.get("epoch")
+                and self.state.status in ("running", "paused", "stopped", "failed")):
+            self.guard.deadline = now + (float(saved["epoch"]) - time.time())
+        else:
+            self.state.extra["deadline"] = {"epoch": time.time() + (self.guard.deadline - now), "sig": sig}
 
     def doc(self, name: str, text: str, phase: str) -> None:
         (self.rd / "docs").mkdir(exist_ok=True)
@@ -191,6 +200,22 @@ class Supervisor:
                 write_status(self.rd)
             n += 1
             stop.wait(5)
+
+    def _resume_workspace(self) -> None:
+        """A resumed run starts from the last green commit: a task cut off mid-build left half-made edits that the
+        next task's gate would count as its own. That task goes back to waiting and is built again."""
+        ws = self.state.extra.get("workspace")
+        cut = [t for t in self.state.tasks if t.status in ("building", "testing")]
+        if not (ws and self.state.green_sha and Path(ws).exists() and "build" not in self.state.phases_done):
+            return
+        from tools import git
+        if git.head(Path(ws)) != self.state.green_sha or git._git(Path(ws), "status", "--porcelain", check=False):
+            git.revert_to(Path(ws), self.state.green_sha)
+            self.log.emit("revert", phase="build", sha=self.state.green_sha,
+                          what="resumed: workspace reset to the last green commit")
+        for t in cut:
+            t.status = "waiting"
+        self.save()
 
     def _quota_check(self) -> None:
         """Before the run: warn when the build models' daily tokens left (this machine's runs, per key) are less than
@@ -240,6 +265,8 @@ class Supervisor:
         self.state.status = "running"
         self.save()
         self.log.emit("run_start", mode=self.state.mode, resumed=resumed)
+        if resumed:
+            self._resume_workspace()
         self._quota_check()
         if not resumed:
             self._record_settings()

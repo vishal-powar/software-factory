@@ -769,3 +769,31 @@ def test_setup_scripts_pin_the_parsed_aider_version():
     root = Path(__file__).resolve().parents[1]
     for f in ("setup.ps1", "setup.sh"):
         assert f"aider-chat=={AIDER_VERSION}" in (root / f).read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- item 24: model check at run start
+def test_model_check_skips_unusable_models(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from core import guards, supervisor
+    import llm.gateway as gw
+    monkeypatch.setattr(guards, "_dead", set())
+    monkeypatch.setattr(guards, "_slow", {})
+    monkeypatch.setattr(guards, "_exhausted", {})
+    monkeypatch.setattr(guards, "_limits_file", lambda: tmp_path / "_daily_limits.json")
+    monkeypatch.setattr(supervisor, "config", lambda name: {"chains": {"a": ["p:good", "p:gone", "p:tpd"],
+                                                                         "b": ["p:good", "p:minute"]}}
+                        if name == "models" else {})
+    monkeypatch.setattr("core.settings.mock_llm", lambda: False)
+    answers = {"p:good": (True, "ok in 300 ms"), "p:gone": (False, "HTTP 404: model_not_found"),
+               "p:tpd": (False, "HTTP 429: Rate limit reached on tokens per day (TPD). Please try again in 2h"),
+               "p:minute": (False, "HTTP 429: Rate limit reached on tokens per minute (TPM)")}
+    calls = []
+    monkeypatch.setattr(gw, "check_model", lambda e: calls.append(e) or answers[e])
+    sup = supervisor.Supervisor.__new__(supervisor.Supervisor)
+    sup.log = _Log()
+    sup._model_check()
+    assert sorted(calls) == sorted(answers)                      # each model+key once
+    assert guards.exhausted("p:gone") and guards.exhausted("p:tpd")
+    assert not guards.exhausted("p:good") and not guards.exhausted("p:minute")
+    ev = [d for t, d in sup.log.events if t == "model_check"][0]
+    assert len(ev["unusable"]) == 2

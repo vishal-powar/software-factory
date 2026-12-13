@@ -236,6 +236,46 @@ class Supervisor:
             t.status = "waiting"
         self.save()
 
+    def _model_check(self) -> None:
+        """Before the run: one tiny call per model and key in the chains. A model with a bad key, one that is gone or
+        unreachable is skipped for the whole run instead of failing inside every task; one that answers slowly goes
+        last; one whose daily limit is used up waits for its reset (models.check_at_start, default on)."""
+        from core.settings import mock_llm
+        if mock_llm() or not (config("models").get("check_at_start", True)):
+            return
+        from core import guards
+        from llm.gateway import check_model
+        entries = list(dict.fromkeys(e for c in config("models")["chains"].values() for e in c))
+        bad, slow = [], []
+        for e in entries:
+            if e.startswith("ollama:"):
+                continue
+            t0 = time.monotonic()
+            try:
+                ok, detail = check_model(e)
+            except Exception as ex:  # noqa: BLE001
+                ok, detail = False, f"cannot connect: {ex}"
+            took = time.monotonic() - t0
+            if ok:
+                if took > float(config("models").get("slow_seconds", 20)):
+                    guards.note_slow(e, 30)
+                    slow.append(f"{e} ({int(took)} s)")
+                continue
+            if "HTTP 429" in detail:
+                guards.note_daily_limit(e, detail)        # a per-minute 429 is fine: the model works
+                if guards.exhausted(e):
+                    bad.append(f"{e}: daily limit used up")
+                continue
+            if "no key" in detail or re.search(r"HTTP (401|403|404)|cannot connect|model_not_found|decommission",
+                                               detail):
+                guards.mark_dead(e)
+                bad.append(f"{e}: {detail[:120]}")
+        self.log.emit("model_check", checked=len(entries), unusable=bad, slow=slow)
+        if bad or slow:
+            self.log.emit("notice", phase="intake",
+                          what=("models skipped this run: " + "; ".join(bad) if bad else "")
+                               + (" | slow, used last: " + ", ".join(slow) if slow else ""))
+
     def _quota_check(self) -> None:
         """Before the run: warn when the build models' daily tokens left (this machine's runs, per key) are less than
         a typical run needs. Only a notice: the run goes on and falls back across keys and models."""
@@ -292,6 +332,7 @@ class Supervisor:
                 from core import database
                 database.start(ws, self.log.emit)
         self._quota_check()
+        self._model_check()
         if not resumed:
             self._record_settings()
         status = "done"

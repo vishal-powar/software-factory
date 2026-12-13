@@ -228,8 +228,18 @@ def note_daily_limit(entry: str, text: str) -> bool:
     return True
 
 
+_dead: set[str] = set()                  # models the start-of-run check found unusable (bad key, gone, unreachable)
+
+
+def mark_dead(entry: str) -> None:
+    _dead.add(entry)
+
+
 def exhausted(entry: str) -> bool:
+    """True when the model cannot be used now: daily limit used up, or failed the start-of-run check."""
     import time
+    if entry in _dead:
+        return True
     if not _exhausted:
         _load_exhausted()
     return _exhausted.get(entry, 0) > time.time()

@@ -1,0 +1,1 @@
+{"type": "object", "required": ["instruction"], "properties": {"cause": {"type": "string"}, "instruction": {"type": "string"}}}

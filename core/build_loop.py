@@ -837,6 +837,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
     task_cap = config("factory")["budgets"].get("task_tokens", 0)
     attempt, info = 0, {}
     best = None                             # (snapshot sha, task_base it was made on, gate info)
+    repeats, last_hash, avoid = 0, None, None   # the same failure twice in a row -> another builder model
     while attempt < max_attempts:
         attempt += 1
         sup.check_control()
@@ -877,7 +878,8 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
             read = read + [f for f in refs if f not in read]
         ran, out = builder_mod.build_task(pdir, task.model_dump(), criteria, conventions, feedback, files,
                                           log=log, attempt=attempt, existing_repo=sup.existing_repo,
-                                          read_files=read, timeout=min(600.0, spare - _GATE_S))
+                                          read_files=read, timeout=min(600.0, spare - _GATE_S),
+                                          avoid_model=avoid)
         if not ran:
             log.emit("edit_errors", phase="build", task=task.id, attempt=attempt, errors=[out[-400:]])
         _protect_tests(sup, ws, pdir, prof, task, task_base, test_files)
@@ -924,6 +926,15 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
         if not info.get("no_change"):
             feedback = res.output
         h, is_loop = guard.record_error(task.id, feedback)
+        repeats = repeats + 1 if h == last_hash else 1
+        last_hash = h
+        if repeats >= 2 and builder_mod.LAST_MODEL.get(task.id) and avoid != builder_mod.LAST_MODEL.get(task.id):
+            avoid = builder_mod.LAST_MODEL.get(task.id)
+            log.emit("guard", phase="build", task=task.id, guard="switch model",
+                     what=f"the same failure twice with {avoid}: the next attempt starts with another model")
+        if not (info.get("lint_ok") and info.get("build_ok")) and not info.get("failing_tests") \
+                and not info.get("regressions") and edits:
+            feedback = _fixer_feedback(sup, task, ws, feedback, edits) or feedback
         if (not doctored and edits and info["regressions"] == 0 and info["lint_ok"] and info["build_ok"]
                 and info.get("failing_tests") and (is_loop or attempt >= max_attempts or _all_unreachable(res.output, info))
                 and all(t.split("::")[0] in test_files for t in info["failing_tests"])):
@@ -1193,6 +1204,31 @@ def _test_doctor(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria:
     git._git(ws, "commit", "-q", "-m", f"test: corrected by the test doctor (task {task.id})", "--", rel, check=False)
     sup.log.emit("guard", phase="build", task=task.id, guard="test doctor", what=f"corrected the test {file}: {why}")
     return True
+
+
+def _fixer_feedback(sup, task, pdir: Path, feedback: str, edits) -> str | None:
+    """Compile/lint-only failure: the fixer sees just the error lines and the changed files and returns one exact
+    instruction. The builder then gets that instruction and the errors, not the whole gate output."""
+    errors = "\n".join(l for l in (feedback or "").splitlines()
+                       if re.search(r"error|Error|ERR|\.(ts|tsx|js|py|java|go|cs):\d+|line \d+", l))[:2500]
+    if not errors:
+        return None
+    code = ""
+    for rel in list(edits)[:3]:
+        p = Path(rel) if Path(rel).is_absolute() else pdir / rel
+        if p.is_file():
+            code += f"--- {rel} ---\n{p.read_text(encoding='utf-8', errors='replace')[:2500]}\n"
+    try:
+        from agents.base import run_agent
+        out = run_agent("fixer", {"failure": errors, "code": code or "(not available)"},
+                        log=sup.log, phase="build", task=task.id)
+    except Exception as e:  # noqa: BLE001 - optional help
+        sup.log.emit("notice", phase="build", task=task.id, what=f"fixer skipped: {e}"[:200])
+        return None
+    if not out.get("instruction"):
+        return None
+    return (f"The code does not compile/lint. Cause: {out.get('cause', '')}\nDo exactly this: {out['instruction']}"
+            f"\n\nThe errors:\n{errors[:1500]}")
 
 
 def _partial_ok(info: dict) -> bool:

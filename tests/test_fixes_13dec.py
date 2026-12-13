@@ -636,3 +636,27 @@ def test_partial_ok():
     from core.build_loop import _partial_ok
     good = {"regressions": 0, "lint_ok": True, "build_ok": True, "suite_ran": True, "failing": 2}
     assert _partial_ok(good) and not _partial_ok({**good, "regressions": 1}) and not _partial_ok({})
+
+
+# ---------------------------------------------------------------- item 19: fixer; another model after a repeat
+def test_fixer_feedback_sends_only_errors_and_files(monkeypatch, tmp_path):
+    from core import build_loop
+    import agents.base as base
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.ts").write_text("const x: number = 'a'\n", encoding="utf-8")
+    seen = {}
+    monkeypatch.setattr(base, "run_agent", lambda name, v, **k: seen.update(name=name, **v) or {
+        "cause": "string assigned to a number", "instruction": "src/a.ts line 1: make x a number"})
+    fb = ("Build errors:\nsrc/a.ts:1:7 - error TS2322: Type 'string' is not assignable to type 'number'.\n"
+          "Found 1 error.\n" + "noise line\n" * 200)
+    out = build_loop._fixer_feedback(_fake_sup(tmp_path), _task(), tmp_path, fb, ["src/a.ts"])
+    assert seen["name"] == "fixer" and "noise" not in seen["failure"] and "const x" in seen["code"]
+    assert out.startswith("The code does not compile/lint") and "make x a number" in out and "noise" not in out
+
+
+def test_builder_puts_another_model_first(monkeypatch, tmp_path):
+    builder, cmds = _builder_env(monkeypatch, lambda m: 3000)
+    builder.build_task(tmp_path, {"id": 7, "title": "t"}, [], "", None, [], log=_Log(), attempt=2,
+                       avoid_model="qwen/qwen3.8-27b")
+    assert "qwen" not in cmds[0][cmds[0].index("--model") + 1]
+    assert builder.LAST_MODEL[7] != "qwen/qwen3.8-27b"

@@ -195,7 +195,8 @@ def run_aider(cmd: list[str], cwd: Path, aider_env: dict, timeout: float = 600) 
 
 def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: str, feedback: str | None,
                files: list[str], *, log: EventLog, attempt: int, existing_repo: bool = False,
-               read_files: list[str] | None = None, timeout: float = 600.0) -> tuple[bool, str]:
+               read_files: list[str] | None = None, timeout: float = 600.0,
+               avoid_model: str | None = None) -> tuple[bool, str]:
     """read_files: reference docs Aider may read but not edit (e.g. the project's own pattern files)."""
     """Returns (ran_ok, output). ran_ok=False means Aider itself failed on every model (not a test failure)."""
     if mock_llm():
@@ -239,6 +240,11 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
                  reason=why)
         return False, why
     n, lv, msg, sizes, chain = chosen
+    if avoid_model and any(e.split(":", 1)[1] != avoid_model for e in chain):
+        # the same failure twice with this model: another model goes first (another key of the same model would
+        # only repeat it)
+        chain = [e for e in chain if e.split(":", 1)[1] != avoid_model] + \
+            [e for e in chain if e.split(":", 1)[1] == avoid_model]
     read_files = lv["read"]
     if n:
         log.emit("guard", phase="build", task=task["id"], guard="prompt shrunk",
@@ -299,6 +305,7 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         # all, moves on to the next model in the same try instead of spending the try (rehearsal 12 Dec, 136d)
         empty = not applied and ("hit a token limit" in out or (recv == 0 and sent == 0 and code == 0))
         if applied or (code == 0 and not api_error and not empty):
+            LAST_MODEL[task["id"]] = entry.split(":", 1)[1]
             return True, out[-3000:]
         last = out[-1500:]
         guards.note_too_large(entry, out, est)
@@ -308,6 +315,9 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
             log.emit("fallback", phase="build", task=task["id"], role="builder", frm=entry, to=chain[i + 1],
                      reason=last[-300:], **({"fail_fast": True} if cut else {}))
     return False, last
+
+
+LAST_MODEL: dict = {}        # task id -> the model (without provider/key) whose edit the last attempt used
 
 
 def smallest_fits(part_dir: Path, task: dict, criteria: list[dict], conventions: str, files: list[str]) -> bool:

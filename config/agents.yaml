@@ -43,10 +43,11 @@ builder:
   max_output_tokens: 2000   # Aider asks for at most this many output tokens: prompt (~5K) + output stays
                             # under Groq's free 8K tokens/minute per model (rehearsal 11 Dec: 413 "too large")
 
-fixer:
+fixer:                      # compile/lint-only failures: error lines + changed files -> one instruction
   prompt: fixer.md
-  model_chain: coder
+  model_chain: review
   temperature: 0.1
+  output_schema: fixer.json
   max_retries: 1
 
 reviewer:                   # once per task, on the final diff (core/review.py); mode: quality.review.ai

@@ -26,6 +26,7 @@ class Task(BaseModel):
     stuck_reason: str | None = None
     sha: str | None = None                               # commit that delivered the task
     changes: list[int] = Field(default_factory=list)     # change requests that added or edited this task
+    depends_on: list[int] = Field(default_factory=list)    # tasks whose code this one needs (planner)
     update_tests: list[str] = Field(default_factory=list)  # existing test files this task may change
                                                          # (a change request replaced the behaviour they check)
 

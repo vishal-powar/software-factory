@@ -694,3 +694,24 @@ def test_gateway_moves_on_after_a_timeout(monkeypatch):
     gateway.call_model("planner", [{"role": "user", "content": "hi"}], log=_Log(), agent="t")
     assert len(calls) == 2
     assert guards._slow
+
+
+# ---------------------------------------------------------------- item 21: task dependencies
+def test_split_big_and_split_task_keep_dependencies():
+    from core import sizing, state as st
+    tasks = [st.Task(id=1, title="api", criteria=["AC-1", "AC-2", "AC-3", "AC-4"]),
+             st.Task(id=2, title="ui", criteria=["AC-5"], depends_on=[1])]
+    out, _ = sizing.split_big(tasks, 3)
+    assert [t.id for t in out] == [1, 2, 3] and out[2].depends_on == [2]     # the last part of "api"
+    new = sizing.split_task(out, out[1])
+    assert new is None                                                          # one criterion: no split
+    tasks = [st.Task(id=1, title="api", criteria=["AC-1", "AC-2"]), st.Task(id=2, title="ui", depends_on=[1])]
+    new = sizing.split_task(tasks, tasks[0])
+    assert tasks[2].depends_on == [1, new.id]
+
+
+def test_a_task_whose_dependency_failed_is_skipped():
+    from core import sizing, state as st
+    tasks = [st.Task(id=1, title="api", status="stuck"), st.Task(id=2, title="ui", depends_on=[1]),
+             st.Task(id=3, title="other", status="unverified"), st.Task(id=4, title="x", depends_on=[3])]
+    assert sizing.blocked_by(tasks, tasks[1]) == [1] and sizing.blocked_by(tasks, tasks[3]) == []

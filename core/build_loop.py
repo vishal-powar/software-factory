@@ -459,6 +459,14 @@ def build_all(sup) -> None:
             task.status, task.stuck_reason = "stuck", "token budget used up"
             sup.save()
             continue
+        from core import sizing
+        blocked = sizing.blocked_by(sup.state.tasks, task)
+        if blocked:                          # what it builds on failed: building it would fail too, or fake it
+            task.status = "stuck"
+            task.stuck_reason = f"depends on task(s) {', '.join(map(str, blocked))}, which did not finish"
+            sup.log.emit("stuck", phase="build", task=task.id, reason=task.stuck_reason)
+            sup.save()
+            continue
         if task.part not in parts:
             task.status, task.stuck_reason = "stuck", f"no template for the {task.part} yet"
             sup.log.emit("stuck", phase="build", task=task.id, reason=task.stuck_reason)

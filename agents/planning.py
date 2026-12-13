@@ -78,8 +78,9 @@ def design_md(bp: dict, arch: dict) -> str:
 
 
 def plan_md(plan: dict) -> str:
-    lines = ["# Plan", "", "| # | Task | Part | Criteria | Files |", "| --- | --- | --- | --- | --- |"]
+    lines = ["# Plan", "", "| # | Task | Part | Criteria | Files | Needs |", "| --- | --- | --- | --- | --- | --- |"]
     for t in plan.get("tasks", []):
         lines.append(f"| {t['id']} | {t['title']} | {t.get('part','backend')} | "
-                     f"{', '.join(t.get('criteria', []))} | {', '.join(t.get('files', []))} |")
+                     f"{', '.join(t.get('criteria', []))} | {', '.join(t.get('files', []))} | "
+                     f"{', '.join(str(d) for d in t.get('depends_on') or []) or '-'} |")
     return "\n".join(lines) + "\n"

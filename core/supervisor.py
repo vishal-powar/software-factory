@@ -502,12 +502,15 @@ class Supervisor:
         p = planning.planner(reqs, bp.model_dump(), log=self.log, context=self.repo_context())
         roles = {part.role for part in bp.parts}
         tasks = []
+        ids = {str(t.get("id")): i for i, t in enumerate(p["tasks"], start=1)}   # the model's ids -> ours
         for i, t in enumerate(p["tasks"], start=1):
             part = t.get("part") if t.get("part") in roles else next(iter(roles))
             # our own ids and types: a model's "T1" or null must not crash the run (independent review 11 Dec)
             tasks.append(st.Task(id=i, title=str(t.get("title") or f"Task {i}")[:160],
                                  criteria=[str(c) for c in (t.get("criteria") or []) if c],
-                                 files=[str(f) for f in (t.get("files") or []) if f], part=str(part)))
+                                 files=[str(f) for f in (t.get("files") or []) if f], part=str(part),
+                                 depends_on=sorted({ids[str(d)] for d in (t.get("depends_on") if isinstance(t.get("depends_on"), list) else [])
+                                                    if str(d) in ids and ids[str(d)] < i})))
         # every criterion must be covered by some task
         covered = {c for t in tasks for c in t.criteria}
         missing = [c["id"] for c in reqs.get("criteria", []) if c["id"] not in covered]

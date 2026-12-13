@@ -14,11 +14,13 @@ Rules:
   satisfied by them (e.g. a health endpoint or Docker), put it in the most related task anyway so it gets a test.
 - "part" must be one of the roles in the blueprint's parts.
 - "files": the files the task will most likely create or change, relative to that part's folder.
+- "depends_on": ids of EARLIER tasks whose code this task needs to work (e.g. the screen needs the endpoint).
+  Leave it empty when the task can be built on its own. If a needed task fails, this one is skipped.
 - Reply with ONE JSON object and nothing else.
 
 Output format (example):
 {"tasks": [{"id": 1, "title": "Todo model and storage", "part": "backend",
-            "criteria": ["AC-1"], "files": ["app/models.py", "app/db.py"]}]}
+            "criteria": ["AC-1"], "files": ["app/models.py", "app/db.py"], "depends_on": []}]}
 
 Already provided by the project template:
 {provided}

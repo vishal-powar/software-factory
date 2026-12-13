@@ -50,9 +50,8 @@ def _read(p: Path, limit: int = 200_000) -> str:
         return ""
 
 
-def route_index(pdir: Path, first: list[str] | None = None, limit: int = 2400) -> str:
-    """Every route the code defines, grouped by file (the task's own files and files named like them first), plus
-    any mount prefix found (e.g. /api)."""
+def routes(pdir: Path) -> tuple[dict[str, list[str]], set[str]]:
+    """({file: ["METHOD /path", ...]}, {mount prefixes}) read from the source files."""
     pdir = Path(pdir)
     by_file: dict[str, list[str]] = {}
     prefixes = set()
@@ -62,7 +61,14 @@ def route_index(pdir: Path, first: list[str] | None = None, limit: int = 2400) -
             for m in rx.finditer(text):
                 method = m.group(1).upper().replace("REQUEST", "ANY").replace("ROUTE", "ANY")
                 by_file.setdefault(rel, []).append(f"{method} {m.group(2)}")
-        prefixes |= {m.group(1) for m in PREFIX_RX.finditer(text) if len(m.group(1)) > 1}
+        prefixes |= {m.group(1).rstrip("/") for m in PREFIX_RX.finditer(text) if len(m.group(1)) > 1}
+    return by_file, prefixes
+
+
+def route_index(pdir: Path, first: list[str] | None = None, limit: int = 2400) -> str:
+    """Every route the code defines, grouped by file (the task's own files and files named like them first), plus
+    any mount prefix found (e.g. /api)."""
+    by_file, prefixes = routes(pdir)
     if not by_file:
         return ""
     keys = keywords(first or [], "")
@@ -153,3 +159,70 @@ def fit_code(text: str, room: int) -> str:
             outline.append(s)
             used += len(s) + 1
     return head + "\n... (file continues; outline of the rest: every route, function and export) ...\n" + "\n".join(outline)
+
+
+# ---------------------------------------------------------------- item 8: check a new test's calls before the build
+CALL_RX = [
+    ("raw", re.compile(r"inject\(\s*\{[^}]*?method:\s*['\"](\w+)['\"][^}]*?url:\s*[`'\"]([^`'\"]+)", re.S)),
+    ("raw", re.compile(r"inject\(\s*\{[^}]*?url:\s*[`'\"]([^`'\"]+)[`'\"][^}]*?method:\s*['\"](\w+)", re.S)),
+    ("helper", re.compile(r"\bapi\([^)]*\)\s*\.(get|post|put|patch|delete)\(\s*[`'\"]([^`'\"]+)")),
+    ("plain", re.compile(r"\b(?:request\([^)]*\)|client|agent|supertest\([^)]*\))\s*\.(get|post|put|patch|delete)"
+                         r"\(\s*[`'\"]([^`'\"]+)")),
+]
+
+
+def _norm(path: str) -> str:
+    path = re.sub(r"\$\{[^}]*\}|\{[^}]*\}", ":p", path.split("?")[0])
+    return "/" + "/".join(seg for seg in path.split("/") if seg)
+
+
+def _matches(route: str, path: str) -> bool:
+    rx = "^" + re.sub(r":\w+|\{[^}]+\}|<[^>]+>", "[^/]+", re.escape(_norm(route)).replace("\\:", ":")) + "$"
+    rx = re.sub(r":\w+", "[^/]+", rx)
+    return bool(re.match(rx, path))
+
+
+def test_calls(text: str) -> list[tuple[str, str, str]]:
+    """[(kind, METHOD, path)] for every app call a test makes: raw inject, the project's api() helper, or a client."""
+    out = []
+    for kind, rx in CALL_RX:
+        for m in rx.finditer(text):
+            a, b = m.group(1), m.group(2)
+            method, path = (b, a) if a.startswith("/") or a.startswith("`") else (a, b)
+            if path.startswith(("/", "${")):
+                out.append((kind, method.upper(), path))
+    return out
+
+
+def call_problems(text: str, pdir: Path, task_files: list[str], title: str, helpers: str = "") -> list[str]:
+    """Calls in a new test that cannot work on the app as it is, before anything is built:
+    - a raw call without the mount prefix (e.g. /api) while the project's helper adds it (fc61: every setup -> 404);
+    - a call to a route that does not exist with that method, and is not plausibly the task's new route.
+    Returns one line per problem, for the test writer."""
+    by_file, prefixes = routes(pdir)
+    if not by_file:
+        return []
+    known = [r.split(" ", 1) for rs in by_file.values() for r in rs]
+    keys = keywords(task_files, title)
+    helper_adds = bool(re.search(r"/api\$\{|`\$\{?prefix|['\"]/api['\"]\s*\+", helpers)) or bool(prefixes and helpers)
+    problems = []
+    for kind, method, raw_path in test_calls(text):
+        path = _norm(raw_path)
+        pre = next((p for p in sorted(prefixes, key=len, reverse=True) if path.startswith(p + "/") or path == p), "")
+        if kind == "raw" and prefixes and not pre and helper_adds:
+            problems.append(f"{method} {raw_path}: a raw call without the prefix {', '.join(sorted(prefixes))}; it "
+                            f"gets 404. Use the project's test helper (it adds the prefix and the login token).")
+            continue
+        rel = path[len(pre):] or "/" if pre else path
+        same_path = [m for m, r in known if _matches(r, rel) or _matches(r, path)]
+        if method in same_path or "ANY" in same_path:
+            continue
+        new_route = any(k in rel.lower() for k in keys) and not same_path
+        if new_route:
+            continue                                   # most likely the route this task builds
+        if same_path:
+            problems.append(f"{method} {raw_path}: this route exists only as {', '.join(sorted(set(same_path)))}; "
+                            f"unless this task adds {method} there, set up data with the routes that exist.")
+        elif not any(k in rel.lower() for k in keys):
+            problems.append(f"{method} {raw_path}: no such route in the code (see ROUTES THE CODE DEFINES).")
+    return list(dict.fromkeys(problems))

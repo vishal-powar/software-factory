@@ -269,6 +269,22 @@ def _passing_too_early(sup, task: st.Task, results: dict[str, bool]) -> list[str
     return [t for t, ok in results.items() if ok and not any(names_criterion(t, c) for c in keep)]
 
 
+def _bad_calls(pdir: Path, task: st.Task, files: list[str]) -> list[str]:
+    """Calls in the new tests that cannot work on the existing app (raw URL without the /api prefix the helpers add,
+    a route that does not exist with that method). Read from the files: no model call, no test run."""
+    from core import test_context as tc
+    try:
+        helpers = _test_helpers(pdir)
+        out: list[str] = []
+        for rel in files:
+            if (pdir / rel).is_file():
+                out += tc.call_problems((pdir / rel).read_text(encoding="utf-8", errors="replace"), pdir,
+                                        task.files, task.title, helpers)
+        return list(dict.fromkeys(out))
+    except Exception:  # noqa: BLE001 - a check, never a reason to stop
+        return []
+
+
 def _held_back_broken(pdir: Path, prof: dict, rel: str, content: str, task_files: list[str]) -> str:
     """Put a held-back test next to the project's tests for a moment and give it the same check as a visible one
     (lints, imports / loads). Returns the error text, or "" when it loads. Always removed again afterwards."""
@@ -519,6 +535,17 @@ def _write_task_tests(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, crit
                               "@testing-library/jest-dom is not set up in this project")
             check = _check_tests(pdir, prof, test_files, task.files)
             if check is None or check.ok:
+                bad_calls = _bad_calls(pdir, task, test_files)
+                if bad_calls:
+                    log.emit("guard", phase="build", task=task.id, guard="test calls checked",
+                             what=f"{len(bad_calls)} call(s) in the new tests cannot work on the app as it is"
+                                  + ("; sent back to the test writer" if t_try == 1 else "; kept (second try)")
+                                  + ": " + "; ".join(bad_calls[:3])[:400])
+                    if t_try == 1:
+                        feedback_t = ("These calls in your tests cannot work on the app as it is (checked against "
+                                      "the routes the code defines and the project's test helpers). Fix them:\n- "
+                                      + "\n- ".join(bad_calls[:10]))
+                        continue
                 results = _pre_build_results(pdir, prof, test_files)
                 passing = _passing_too_early(sup, task, results)
                 if not passing:

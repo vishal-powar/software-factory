@@ -241,3 +241,35 @@ def test_related_tests_include_routes_content_tests_and_seed(tmp_path):
 def _task_files(files, title):
     from core import state as st
     return st.Task(id=1, title=title, criteria=["AC-1"], files=files, part="backend")
+
+
+# ---------------------------------------------------------------- item 8: new tests checked against the app
+def _helpers_api(d):
+    (d / "test" / "helpers.ts").write_text(
+        "export function api(ctx, role) { const call = (m) => (url, p) => ctx.app.inject({ method: m, "
+        "url: `/api${url}` }); return { get: call('GET'), post: call('POST') }; }\n", encoding="utf-8")
+
+
+def test_raw_url_and_missing_routes_are_found(tmp_path):
+    from core import test_context as tc
+    d = _mini_api(tmp_path)
+    _helpers_api(d)
+    helpers = (d / "test" / "helpers.ts").read_text(encoding="utf-8")
+    bad = ('await ctx.app.inject({ method: "POST", url: "/voyages", payload: {} });\n'
+           'await api(ctx).get("/terminals");\n'
+           'await api(ctx).post(`/vessels/${id}/voyages`, {});\n')
+    probs = tc.call_problems(bad, d, ["src/routes/voyages.ts"], "Voyage auto-plan", helpers)
+    assert any("raw call without the prefix /api" in p for p in probs)
+    assert any("/terminals" in p and "no such route" in p for p in probs)
+    good = 'await api(ctx).post("/voyages", {}); await api(ctx).post(`/voyages/${id}/auto-plan`, {});'
+    assert tc.call_problems(good, d, ["src/routes/voyages.ts"], "Voyage auto-plan", helpers) == []
+
+
+def test_bad_calls_send_the_tests_back_once(monkeypatch, tmp_path):
+    build_loop, calls, pdir, prof = _setup_writer(monkeypatch, tmp_path, pass_before=False)
+    seen = []
+    monkeypatch.setattr(build_loop, "_bad_calls", lambda p, t, f: (seen.append(1) or ["POST /x: no such route"]))
+    sup = _fake_sup(tmp_path)
+    files = build_loop._write_task_tests(sup, pdir, pdir, prof, _task(), [{"id": "AC-1", "text": "x"}], "")
+    assert calls["writer"] == 2 and "cannot work on the app" in calls["feedback"]
+    assert files == ["tests/test_task_1.py"]        # second try: reported, not dropped

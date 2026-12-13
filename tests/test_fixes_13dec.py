@@ -155,3 +155,23 @@ def test_builder_changes_to_test_config_and_test_scripts_are_undone(tmp_path):
     pkg = json.loads((ws / "package.json").read_text(encoding="utf-8"))
     assert pkg["scripts"]["test"] == "vitest run"          # put back
     assert pkg["scripts"]["dev"] == "vite --host" and pkg["dependencies"] == {"zod": "^3"}   # kept
+
+
+# ---------------------------------------------------------------- item 4: held-back tests get the load check
+def test_broken_held_back_tests_are_not_kept(monkeypatch, tmp_path):
+    build_loop, calls, pdir, prof = _setup_writer(monkeypatch, tmp_path, pass_before=False)
+    prof["held_back"] = True
+    monkeypatch.setattr(build_loop, "write_tests", lambda *a, **k: {
+        "visible": [{"path": "x", "content": "def test_ac_1_x():\n    assert False\n"}],
+        "held_back": [{"path": "a", "content": "GOOD"}, {"path": "b", "content": "BROKEN"}]})
+
+    def check(pdir, prof, files, task_files=None):
+        text = (pdir / files[0]).read_text(encoding="utf-8")
+        return build_loop.StepResult(ok=False, output="SyntaxError") if "BROKEN" in text else None
+    monkeypatch.setattr(build_loop, "_check_tests", check)
+    sup = _fake_sup(tmp_path)
+    build_loop._write_task_tests(sup, pdir, pdir, prof, _task(), [{"id": "AC-1", "text": "x"}], "")
+    kept = sorted(f.read_text(encoding="utf-8") for f in (sup.rd / "held_back" / "backend").glob("*"))
+    assert kept == ["GOOD"]
+    assert not list((pdir / "tests").glob("heldback_*"))          # the temporary copies are gone
+    assert any(d.get("guard") == "held-back tests load" for t, d in sup.log.events)

@@ -269,6 +269,23 @@ def _passing_too_early(sup, task: st.Task, results: dict[str, bool]) -> list[str
     return [t for t, ok in results.items() if ok and not any(names_criterion(t, c) for c in keep)]
 
 
+def _held_back_broken(pdir: Path, prof: dict, rel: str, content: str, task_files: list[str]) -> str:
+    """Put a held-back test next to the project's tests for a moment and give it the same check as a visible one
+    (lints, imports / loads). Returns the error text, or "" when it loads. Always removed again afterwards."""
+    p = pdir / rel
+    if p.exists():
+        return ""                                    # never overwrite a real file: skip the check
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        check = _check_tests(pdir, prof, [rel], task_files)
+        return "" if check is None or check.ok else (check.output or "does not load")
+    except Exception:  # noqa: BLE001 - the check must never stop the task
+        return ""
+    finally:
+        p.unlink(missing_ok=True)
+
+
 def _criteria(sup, ids: list[str]) -> list[dict]:
     reqs = sup.read_json("requirements.json")
     return [c for c in reqs.get("criteria", []) if c["id"] in ids]
@@ -534,13 +551,21 @@ def _write_task_tests(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, crit
         held_dir.mkdir(parents=True, exist_ok=True)
         for old in held_dir.glob(f"*task_{task.id}[._]*"):           # an edited task gets fresh held-back tests
             old.unlink()
+        kept_held = 0
         if prof.get("held_back", True):
             for n, f in enumerate(tests["held_back"], start=1):
-                name = Path(_test_path(prof, task.id, n, f["content"], prefix="heldback_")).name
-                (held_dir / name).write_text(f["content"], encoding="utf-8")
+                rel = _test_path(prof, task.id, n, f["content"], prefix="heldback_")
+                broken = _held_back_broken(pdir, prof, rel, f["content"], task.files)
+                if broken:
+                    # a held-back test that cannot even load would only ever fail (final run fc61: 0/1 and 0/3)
+                    log.emit("guard", phase="build", task=task.id, guard="held-back tests load",
+                             what=f"held-back test {Path(rel).name} does not load; not kept: {broken[-200:]}")
+                    continue
+                (held_dir / Path(rel).name).write_text(f["content"], encoding="utf-8")
+                kept_held += 1
         before = run_step(pdir, prof, "test_one", test_files) if test_files else None
         log.emit("tests_written", phase="build", task=task.id, files=test_files,
-                 held_back=len(tests["held_back"]),
+                 held_back=kept_held,
                  failing_before_build=(before.total - before.passed) if before else 0)
         git.commit(ws, f"test: {task.title} ({', '.join(task.criteria) or 'task ' + str(task.id)})")
     except _NoCriteria:

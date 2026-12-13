@@ -5,8 +5,6 @@
 `practice/repos/taskboard` is a small codebase on the contest's stack: a pnpm 10 workspace with `apps/api`
 (Node 22, Fastify 5, Drizzle, Zod, JWT sign-in, PostgreSQL 17 in Docker Compose, Vitest 4 against the database)
 and `apps/web` (React 19, Vite 7, React Router 7, TanStack Query 5, Vitest 4 + Testing Library).
-Sunset UI is left out because it comes from a private registry; on the day the factory gives the agents its
-`agents/llms.txt` automatically.
 
 ## 1. Make it a GitHub repo of its own (5 min)
 

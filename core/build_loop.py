@@ -934,10 +934,6 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
         log.emit("station", phase="build", task=task.id, station="build", attempt=attempt)
         files = task.files + test_files + [f for f in task.update_tests if (pdir / f).exists()]
         read = []
-        if prof.get("ui_kit") == "sunset":
-            from core import repo
-            read = repo.sunset_docs(pdir, task.title + " " + " ".join(c["text"] for c in criteria),
-                                    prof.get("ui_kit_pkg") or "sunset-ui")
         if sup.existing_repo:                       # the project's own patterns, read-only (error helper, a sibling)
             from core import repo
             refs = repo.reference_files(pdir, files)

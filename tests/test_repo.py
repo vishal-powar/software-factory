@@ -267,26 +267,3 @@ def test_angular_detection(tmp_path):
     assert p["role"] == "frontend" and pr["framework"] == "Angular"
     assert pr["test"] == "npx ng test --watch=false --browsers=ChromeHeadless"   # karma: headless, never watch
     assert pr["new_test"] == "src/app/task_{id}{n}.spec.ts" and pr["results"] == "exit"
-
-
-def test_sunset_ui_detected_by_package_name(tmp_path):
-    (tmp_path / "package.json").write_text(json.dumps({
-        "dependencies": {"react": "19", "@example/sunset-ui": "1"}, "devDependencies": {"vitest": "2", "vite": "5"}}))
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "App.test.jsx").write_text("it('x', () => {});")
-    p = repo.detect(tmp_path)[0]
-    pr = p["profile"]
-    assert pr["ui_kit"] == "sunset" and pr["ui_kit_pkg"] == "@example/sunset-ui"
-    card = repo.conventions(tmp_path, p)
-    assert "Sunset UI" in card and 'import from "@example/sunset-ui"' in card
-    docs = tmp_path / "node_modules" / "@example" / "sunset-ui" / "agents" / "components"
-    docs.mkdir(parents=True)
-    for n in ("Button", "Dialog", "Page", "Grid", "Stack", "Table"):
-        (docs / f"{n}.md").write_text(n)
-    got = repo.sunset_docs(tmp_path, "Add a delete button that opens a dialog", pr["ui_kit_pkg"])
-    assert [g.rsplit("/", 1)[-1][:-3] for g in got] == ["Button", "Dialog", "Page", "Grid"]
-    (docs.parent / "llms.txt").write_text("rules")
-    got = repo.sunset_docs(tmp_path, "Add a delete button", pr["ui_kit_pkg"])
-    assert got[0].endswith("agents/llms.txt") and len(got) == 5
-    from core import ui_polish
-    assert not ui_polish.needs_base_styles(tmp_path, {"react", "@example/sunset-ui"})[0]   # their look wins

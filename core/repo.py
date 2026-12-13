@@ -40,42 +40,6 @@ EXCLUDE = [".venv/", ".factory/", "node_modules/", "__pycache__/", ".aider*", "*
            ".ruff_cache/"]
 
 
-# Sunset UI (a design library published under a company npm scope): matched by the package name's last part,
-# so the factory never hard-codes the scope. The card names the real package found in package.json.
-SUNSET_CARD = """Sunset UI (this project uses it; full rules: standards/skills/sunset-ui.md):
-- Build screens only from Sunset components (import from "{pkg}"); no other UI kits or icon sets.
-- Never pass className, style, asChild or render to Sunset components; wrap them in your own element for spacing.
-- Layout only with Page, PageHeader, Section, Grid + GridItem (12 columns: span, spanMd, spanLg) and Stack.
-- No raw colours; status colours via var(--sunset-status-success|warning|info), var(--sunset-destructive).
-- Controlled pairs: value+onValueChange, checked+onCheckedChange, open+onOpenChange.
-- No button/a/input inside a *Trigger; no dialog inside a dialog. Charts: recharts parts inside ChartContainer.
-- Component docs are given to you as read-only files when the task needs them."""
-
-
-def sunset_package(deps) -> str | None:
-    """The Sunset UI package this project depends on ("@<scope>/sunset-ui"), or None."""
-    return next((d for d in deps if d == "sunset-ui" or d.endswith("/sunset-ui")), None)
-
-
-def sunset_docs(part_dir: Path, text: str, pkg: str, limit: int = 4) -> list[str]:
-    """Sunset component docs (shipped in the package) for the components a task mentions, plus the layout ones.
-    Paths relative to part_dir, for Aider's --read. Empty when the package is not installed."""
-    agents = Path(part_dir) / "node_modules" / Path(pkg) / "agents"
-    # the package's own rules for agents (llms.txt) first: "point your factory at Sunset's agent rules before it
-    # writes any screen" (contest slides). llms-full.txt is too big for every call; the component files cover it.
-    first = [p.relative_to(part_dir).as_posix() for p in (agents / "llms.txt",) if p.is_file()]
-    d = agents / "components"
-    if not d.exists():
-        return first
-    docs = {p.stem.lower(): p for p in d.glob("*.md")}
-    low = text.lower()
-    picked = [p for name, p in docs.items() if re.search(rf"\b{re.escape(name)}s?\b", low)]
-    for name in ("page", "grid", "stack"):                 # layout is needed on every screen
-        if name in docs and docs[name] not in picked:
-            picked.append(docs[name])
-    return first + [p.relative_to(part_dir).as_posix() for p in picked[:limit]]
-
-
 UI_SKILLS = Path(__file__).resolve().parent.parent / "standards" / "skills" / "ui"
 
 
@@ -440,9 +404,6 @@ def _node(d: Path) -> dict:
     prof["test_libs"] = sorted(x for x in _deps(pkg) if re.search(
         r"jest|vitest|mocha|chai|jasmine|karma|supertest|testing-library|msw|nock|sinon|playwright|cypress|jsdom|"
         r"happy-dom|enzyme", x))
-    if sunset_package(deps):
-        prof["ui_kit"] = "sunset"                            # rules card + the package's component docs
-        prof["ui_kit_pkg"] = sunset_package(deps)
     prof["install"] = install
     prof.setdefault("port", 5173 if "vite" in deps else 3000)
     return prof
@@ -626,8 +587,6 @@ def conventions(ws: Path, part: dict, task_text: str = "") -> str:
     if pr.get("framework") == "Angular":
         lines.append("- Angular: follow the existing module/standalone style, put logic in services, use the "
                      "existing routing; new tests are *.spec.ts using TestBed like the example.")
-    if pr.get("ui_kit") == "sunset":
-        lines += ["", SUNSET_CARD.replace("{pkg}", pr.get("ui_kit_pkg") or "sunset-ui")]
     if pr.get("base_styles"):
         from core.ui_polish import CARD
         lines.append(CARD)

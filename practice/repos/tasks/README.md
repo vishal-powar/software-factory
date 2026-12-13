@@ -2,13 +2,13 @@
 
 A small task list: Fastify + Postgres API (`apps/api`) and a React + Vite web app (`apps/web`) in a pnpm
 workspace. Used to rehearse the factory on the contest stack: pnpm workspaces, Postgres in Docker, separate
-typecheck, Vitest 4 in both apps, Sunset UI on the web side.
+typecheck, Vitest 4 in both apps.
 
 ## Run it
 
 ```sh
 cp .env.example .env            # DATABASE_URL for the API and its tests
-pnpm install                    # needs the private registry token in ~/.npmrc (Sunset UI)
+pnpm install
 pnpm db:up                      # postgres:17-alpine on port 5433
 pnpm db:reset                   # drop, migrate, load sample data
 pnpm dev:api                    # http://localhost:3000/health
@@ -35,5 +35,4 @@ CI order (also `.github/workflows/ci.yml`): `pnpm install` -> `pnpm db:reset` ->
 
 ## UI
 
-New screens use Sunset UI components (the `sunset-ui` package listed in `apps/web/package.json`); its agent
-guide is `agents/llms.txt` inside that package in `node_modules`. Do not restyle Sunset components.
+New screens follow the existing screens: plain React components and the app's own CSS.

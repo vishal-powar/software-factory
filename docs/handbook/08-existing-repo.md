@@ -40,14 +40,6 @@ New tests go **next to the project's own tests**, named after the task (`tests/t
 `src/task_3.test.ts`, Java: named after the class). The example test given to the test writer is a real
 test from the repo of about 1.5 KB.
 
-## Sunset UI in their repo
-
-When `package.json` depends on a package named `…/sunset-ui`, the builder's rules card gets the Sunset rules
-(components only, no restyling, layout components, no raw colours, controlled pairs) and, per task, up to 4
-component docs shipped in the package (`node_modules/<package>/agents/components/*.md`: the ones the task mentions,
-plus Page, Grid, Stack) as read-only files. The plain base styles are never added to such an app. Installing needs
-the registry token in your user `~/.npmrc` (see standards/skills/sunset-ui.md).
-
 ## Fairness rules for someone else's code
 
 1. Lint runs only on files the factory changed (`{changed_py}`, `{changed_js}`), so old lint errors never fail us.

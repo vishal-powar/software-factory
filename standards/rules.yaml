@@ -60,11 +60,6 @@
   severity: major
   applies_to: ["**/*.py", "**/*.js", "**/*.jsx", "**/*.ts", "**/*.tsx", "**/*.java"]
   check: {type: reviewer}
-- id: SF-UI-01
-  rule: Frontends that use Sunset UI build screens from its components and layout (Page, PageHeader, Section, Grid, Stack); no raw colours or other UI kits
-  severity: major
-  applies_to: ["**/*.tsx", "**/*.jsx"]
-  check: {type: reviewer}
 - id: SF-GIT-01
   rule: Commit messages follow Conventional Commits (feat:, fix:, test:, chore:, docs:)
   severity: minor

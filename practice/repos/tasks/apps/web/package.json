@@ -9,7 +9,6 @@
     "build": "vite build"
   },
   "dependencies": {
-    "@coditas-ai/sunset-ui": "*",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

@@ -3,7 +3,7 @@
 When a frontend part has NO styling of its own (no UI kit, no CSS framework, almost no CSS), the factory adds
 standards/ui-base/factory-base.css to it and imports it once in the app's entry file, before any task is built.
 It styles plain semantic HTML (tables, forms, buttons, headings) and offers a few classes the builder may use
-(badge, card, toolbar, empty-state). Apps that have their own design (Sunset UI, Tailwind, MUI, Bootstrap, their own
+(badge, card, toolbar, empty-state). Apps that have their own design (Tailwind, MUI, Bootstrap, a component library, their own
 CSS...) are never touched: their look wins.
 
 Safety: applied as its own commit at scaffold time; if any existing test fails afterwards, it is reverted.
@@ -29,7 +29,7 @@ NAME = "factory-base.css"
 
 def needs_base_styles(pdir: Path, deps: set[str]) -> tuple[bool, str]:
     """(apply?, reason)."""
-    if any(d in deps for d in UI_LIBS) or any(d == "sunset-ui" or d.endswith("/sunset-ui") for d in deps):
+    if any(d in deps for d in UI_LIBS):
         return False, "the app uses a UI library: its own look wins"
     from core.repo import walk
     css_bytes = 0

@@ -40,6 +40,14 @@ New tests go **next to the project's own tests**, named after the task (`tests/t
 `src/task_3.test.ts`, Java: named after the class). The example test given to the test writer is a real
 test from the repo of about 1.5 KB.
 
+## Their UI component library
+
+If a frontend depends on a component library that ships docs for coding agents in its package (`llms.txt`,
+`AGENTS.md`, or `agents/components/*.md`), the builder gets a short card ("build screens from this library's
+components, follow its rules, no other UI kit") and, per task, the library's guide plus up to 4 component docs the
+task mentions (and its layout ones) as read-only files (`core/ui_libs.py`). No library is named in the factory;
+private libraries work the same way when this machine can install them. Files over 8 KB are skipped.
+
 ## Fairness rules for someone else's code
 
 1. Lint runs only on files the factory changed (`{changed_py}`, `{changed_js}`), so old lint errors never fail us.

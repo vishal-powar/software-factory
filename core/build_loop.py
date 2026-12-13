@@ -934,6 +934,16 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
         log.emit("station", phase="build", task=task.id, station="build", attempt=attempt)
         files = task.files + test_files + [f for f in task.update_tests if (pdir / f).exists()]
         read = []
+        conv_call = conventions
+        if sup.existing_repo and role == "frontend":    # the project's UI library's own docs for agents, if shipped
+            from core import ui_libs
+            libs = ui_libs.find(pdir)
+            if libs:
+                read = ui_libs.docs(pdir, task.title + " " + " ".join(c["text"] for c in criteria))
+                conv_call = (conventions + "\n\n" + ui_libs.card(libs)).strip()
+                if attempt == 1:
+                    log.emit("notice", phase="build", task=task.id,
+                             what="UI library docs for the builder: " + (", ".join(read) or "card only"))
         if sup.existing_repo:                       # the project's own patterns, read-only (error helper, a sibling)
             from core import repo
             refs = repo.reference_files(pdir, files)
@@ -941,7 +951,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
                 log.emit("notice", phase="build", task=task.id,
                          what="builder reads the project's patterns from: " + ", ".join(refs))
             read = read + [f for f in refs if f not in read]
-        ran, out = builder_mod.build_task(pdir, task.model_dump(), criteria, conventions, feedback, files,
+        ran, out = builder_mod.build_task(pdir, task.model_dump(), criteria, conv_call, feedback, files,
                                           log=log, attempt=attempt, existing_repo=sup.existing_repo,
                                           read_files=read, timeout=min(600.0, spare - _GATE_S),
                                           avoid_model=avoid)

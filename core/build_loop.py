@@ -587,7 +587,13 @@ def _related_tests(pdir: Path, task: st.Task, limit: int = 3000, sup=None, code_
     of the task's files. Rehearsal 12 Dec (library, change request): the change task's tests invented
     {"member_id": 1} and three loans of a book with 2 copies, because the test writer had never seen the loans API
     that task 1 had just built; 3 tries and the test doctor were spent on a test that could not pass."""
-    parts = [_test_helpers(pdir), _project_tests(pdir, task, limit)]
+    from core import test_context as tc
+    by_name = _project_tests(pdir, task, limit)
+    shown = set(re.findall(r"^--- (\S+) ---", by_name, re.M))
+    # helpers, then every route that exists, then the project's tests of this area (by file name, then by content:
+    # final run fc61 never showed operations.test.ts, the one test that created voyages the right way)
+    parts = [_test_helpers(pdir), tc.route_index(pdir, task.files), by_name,
+             tc.tests_by_content(pdir, task.files, task.title, skip=shown, limit=limit)]
     if sup is not None:
         shared = set(task.files)
         earlier = {t.id for t in sup.state.tasks if t.id != task.id and t.status in ("done", "unverified")
@@ -612,10 +618,12 @@ def _related_tests(pdir: Path, task: st.Task, limit: int = 3000, sup=None, code_
         p = pdir / rel
         if TEST_LIKE.search(rel) or not p.is_file() or used >= code_limit:
             continue
-        text = p.read_text(encoding="utf-8", errors="replace")[: code_limit - used]
+        # a long file: its head plus an outline of the rest, never a blind cut (fc61 lost the POST route this way)
+        text = tc.fit_code(p.read_text(encoding="utf-8", errors="replace"), code_limit - used)
         parts.append(f"--- CURRENT CODE {rel} (use exactly its routes, request/response fields, types and "
                      f"seed data) ---\n{text}")
         used += len(text)
+    parts.append(tc.seed_summary(pdir))
     return "\n\n".join(x for x in parts if x)
 
 

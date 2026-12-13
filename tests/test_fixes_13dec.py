@@ -191,3 +191,53 @@ def test_coverage_from_recorded_test_files(tmp_path):
                                                 "test/task_2.test.ts::approve": False}, passed=2, total=3)
     got = build_loop._recorded_coverage(sup, "backend", tmp_path, {}, res, ["AC-1", "AC-3", "AC-4", "AC-11"])
     assert got == {"AC-3", "AC-4"}          # task 2's test fails, the missing file counts for nothing
+
+
+# ---------------------------------------------------------------- item 7: better context for the test writer
+def _mini_api(tmp_path):
+    d = tmp_path / "api"
+    (d / "src" / "routes").mkdir(parents=True)
+    (d / "src" / "db").mkdir(parents=True)
+    (d / "test").mkdir()
+    (d / "src" / "app.ts").write_text('app.register(voyageRoutes, { prefix: "/api" });\n', encoding="utf-8")
+    (d / "src" / "routes" / "voyages.ts").write_text(
+        "import x from 'y';\n" + "// filler\n" * 400 +
+        'export const voyageRoutes = async (app) => {\n  app.get("/voyages", async () => []);\n'
+        '  app.post("/voyages", async () => ({}));\n};\n', encoding="utf-8")
+    (d / "src" / "db" / "seed.ts").write_text("export const users = [{ email: 'planner@x.test' }];\n", encoding="utf-8")
+    (d / "test" / "operations.test.ts").write_text(
+        "it('creates a voyage', async () => { await api(ctx).post('/voyages', {}); });\n", encoding="utf-8")
+    (d / "test" / "auth.test.ts").write_text("it('logs in', () => {});\n", encoding="utf-8")
+    return d
+
+
+def test_route_index_finds_routes_and_prefix(tmp_path):
+    from core import test_context as tc
+    idx = tc.route_index(_mini_api(tmp_path))
+    assert "src/routes/voyages.ts: GET /voyages, POST /voyages" in idx and "/api" in idx
+
+
+def test_tests_are_chosen_by_content_not_only_name(tmp_path):
+    from core import test_context as tc
+    out = tc.tests_by_content(_mini_api(tmp_path), ["src/routes/voyages.ts"], "Voyage auto-plan endpoint")
+    assert "operations.test.ts" in out and "auth.test.ts" not in out
+
+
+def test_long_file_keeps_an_outline_instead_of_a_blind_cut():
+    from core import test_context as tc
+    text = "import a\n" + "x = 1\n" * 2000 + 'app.post("/voyages", h)\n'
+    out = tc.fit_code(text, 1000)
+    assert len(out) < 1300 and 'app.post("/voyages"' in out
+
+
+def test_related_tests_include_routes_content_tests_and_seed(tmp_path):
+    from core import build_loop
+    d = _mini_api(tmp_path)
+    out = build_loop._related_tests(d, _task_files(["src/routes/voyages.ts", "src/lib/autoPlan.ts"], "Voyage plan"))
+    for want in ("ROUTES THE CODE DEFINES", "operations.test.ts", "SEED DATA", 'app.post("/voyages"'):
+        assert want in out, want
+
+
+def _task_files(files, title):
+    from core import state as st
+    return st.Task(id=1, title=title, criteria=["AC-1"], files=files, part="backend")

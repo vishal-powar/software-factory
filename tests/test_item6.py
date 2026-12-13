@@ -199,3 +199,40 @@ def test_end_pass_parks_what_still_fails(monkeypatch, tmp_path):
 def test_end_pass_without_time_parks_without_a_retry(monkeypatch, tmp_path):
     task, calls, sup, ws, _ = _end_env(monkeypatch, tmp_path, [FAIL], time_ok=False)
     assert calls == {"doctor": 0, "retry": 0} and not (ws / "test" / "task_1.test.ts").exists()
+
+
+# ---------------------------------------------------------------- part 4: the trail shows judged, changed, parked
+def test_factory_md_lists_judged_changed_and_parked_tests(tmp_path):
+    from core import trail
+    sup = _sup(tmp_path, {
+        "test_verdicts": {"backend:test/task_1.test.ts": [
+            {"file": "test/task_1.test.ts", "test": "a", "verdict": "wrong_call", "evidence": "GET /terminals",
+             "round": 1}]},
+        "parked_tests": [{"role": "backend", "task": 2, "file": "test/task_2.test.ts", "why": "still failing"}]})
+    ev = [{"type": "guard", "ts": "2026-12-13T10:00:00.000Z", "task": 1,
+           "data": {"guard": "test doctor", "what": "correction rejected"}},
+          {"type": "guard", "ts": "2026-12-13T10:00:00.000Z", "task": 1, "data": {"guard": "lint", "what": "x"}}]
+    text = "\n".join(trail.tests_section(sup, ev))
+    assert "**wrong_call** before the build: GET /terminals" in text
+    assert "[test doctor]: correction rejected" in text and "[lint]" not in text
+    assert "`test/task_2.test.ts`: still failing" in text
+    assert trail.tests_section(_sup(tmp_path / "x"), [])[-1] == "- No test was judged unfair, changed or parked."
+
+
+def test_parked_tests_are_copied_where_no_test_runner_finds_them(tmp_path, monkeypatch):
+    import subprocess
+    from core import trail
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=ws, check=True)
+    sup = _sup(tmp_path)
+    sup.state.tasks = []
+    d = sup.rd / "pending_tests" / "backend"
+    d.mkdir(parents=True)
+    (d / "test__task_1.test.ts").write_text("it('a')", encoding="utf-8")
+    (d / "test__task_1.test.ts.why.md").write_text("# why", encoding="utf-8")
+    monkeypatch.setattr(trail, "factory_md", lambda s: "# FACTORY.md\n")
+    trail.commit(sup, ws)
+    out = ws / "factory-logs" / "pending-tests" / "backend"
+    assert (out / "test__task_1.test.ts.txt").exists() and (out / "test__task_1.test.ts.why.md").exists()
+    assert not (out / "test__task_1.test.ts").exists()

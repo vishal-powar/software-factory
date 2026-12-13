@@ -119,6 +119,7 @@ def factory_md(sup) -> str:
             stuck.append(f"- Task {task.id} \"{task.title}\": {task.status}"
                          + (f" ({task.stuck_reason})" if getattr(task, "stuck_reason", None) else ""))
     lines += stuck or ["- No task got stuck."]
+    lines += tests_section(sup, ev)
     hi = m.get("human_interventions", 0)
     people = [f"- {e.get('ts', '')[11:19]} {e.get('type')}: {str(_d(e).get('text') or _d(e).get('what') or _d(e).get('answer') or '')[:200]}"
               for e in ev if e.get("type") in ("human", "answer", "stop", "restart", "resume")]
@@ -129,6 +130,36 @@ def factory_md(sup) -> str:
               f"(prompt {tok.get('prompt', 0)}, completion {tok.get('completion', 0)}); cost: ${m.get('cost_usd', 0)}."]
     lines += [f"- {k}: {v} tokens" for k, v in (tok.get("by_model") or {}).items()]
     return mask("\n".join(lines)) + "\n"
+
+
+TEST_GUARDS = ("test judge", "test doctor", "end-of-run test check", "tests parked", "known failing")
+
+
+def tests_section(sup, ev: list[dict]) -> list[str]:
+    """Every test the factory judged, changed or parked, and why: tests are the baseline the code is graded on, so a
+    person must be able to see each change to them."""
+    lines = ["", "## Tests the factory judged, changed or parked", ""]
+    verdicts = sup.state.extra.get("test_verdicts") or {}
+    for key, vs in verdicts.items():
+        role, rel = key.split(":", 1)
+        rounds = {1: "before the build", 2: "after the one rewrite", 3: "at the end of the run"}
+        for v in vs:
+            lines.append(f"- `{rel}` ({role}){' :: ' + v['test'] if v.get('test') else ''}: **{v['verdict']}** "
+                         f"{rounds.get(v.get('round'), '')}: {v.get('evidence', '')}")
+    acts = [f"- {e.get('ts', '')[11:19]} task {e.get('task', '-')} [{_d(e).get('guard')}]: {str(_d(e).get('what', ''))[:300]}"
+            for e in ev if e.get("type") == "guard" and _d(e).get("guard") in TEST_GUARDS]
+    lines += acts
+    parked = sup.state.extra.get("parked_tests") or []
+    if parked:
+        lines += ["", "Parked tests (not in the project; kept with the reason in `factory-logs/pending-tests/`):"]
+        lines += [f"- task {p['task']} ({p['role']}): `{p['file']}`: {p['why'][:200]}" for p in parked]
+    if len(lines) == 3:
+        lines.append("- No test was judged unfair, changed or parked.")
+    else:
+        lines.append("\nA test rewritten before the build replaced the first version, which is in `factory-logs/prompts/` "
+                     "(test writer replies); a test doctor correction is its own commit (`test: corrected by the test "
+                     "doctor`).")
+    return lines
 
 
 def readme_section(sup) -> str:
@@ -163,6 +194,14 @@ def commit(sup, ws: Path) -> str | None:
             for p in (rd / "prompts").glob("*.md"):
                 if not (dst / p.name).exists():
                     shutil.copyfile(p, dst / p.name)
+        pend = rd / "pending_tests"
+        if pend.is_dir():                        # parked tests, renamed so no test runner picks them up
+            for f in pend.rglob("*"):
+                if f.is_file():
+                    dst = out / "pending-tests" / f.relative_to(pend)
+                    dst = dst.with_name(dst.name if dst.name.endswith(".why.md") else dst.name + ".txt")
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_text(mask(f.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
         (ws / "FACTORY.md").write_text(factory_md(sup), encoding="utf-8")
         readme = ws / "README.md"
         text = readme.read_text(encoding="utf-8") if readme.exists() else ""

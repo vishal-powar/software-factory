@@ -2,6 +2,10 @@
 
 ## Scaffold
 1. Copies `stacks/<stack>/template/` to `workspaces/<run-id>/<role>/` for every part in the blueprint, fills `{{app_name}}`.
+   A frontend then gets the run's UI library, set up by code (`core/ui_setup.py`): `factory` (the Factory UI design
+   system in `src/ui/`, default), `tailwind` or `bootstrap` (on top of Factory UI), or `shadcn` (React only). One
+   choice per run (`quality.ui_library` or the start option); if it cannot be set up the template goes back to plain
+   Factory UI. Frontend templates: `react-vite-ts`, `vue-vite-ts`, `angular` (Angular 21, Vitest), `vanilla-vite`.
 2. `git init` at `workspaces/<run-id>/` (one repo for all parts).
 3. Per part: install (own `.venv`), lint, build, tests → **baseline** event. The template must be green.
 4. Commit `chore: scaffold ...`. This is the first **green commit**.

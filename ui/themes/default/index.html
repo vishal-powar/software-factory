@@ -188,6 +188,10 @@
         <label>App name<input id="optAppName" placeholder="auto (e.g. leave-tracker)"></label>
         <label>Backend<select id="optBackend"></select></label>
         <label>Frontend<select id="optFrontend"></select></label>
+        <label>UI library (new apps)<select id="optUiLibrary">
+          <option value="">Settings default</option><option value="factory">Factory UI</option>
+          <option value="tailwind">Factory UI + Tailwind</option><option value="bootstrap">Factory UI + Bootstrap</option>
+          <option value="shadcn">shadcn/ui + Tailwind (React)</option></select></label>
         <label>Database<select id="optDatabase">
           <option value="auto">Auto</option><option value="sqlite">SQLite</option><option value="postgres">PostgreSQL</option>
           <option value="mysql">MySQL</option><option value="mongodb">MongoDB</option><option value="none">None</option></select></label>

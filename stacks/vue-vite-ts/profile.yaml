@@ -1,0 +1,31 @@
+# Vue 3 + Vite + TypeScript frontend. Commands run inside the part's folder (workspaces/<run>/frontend/).
+# The Factory UI design system (standards/design-system) is copied to src/ui/ at scaffold time (core/ui_libs.py).
+name: vue-vite-ts
+kind: frontend
+detect: [package.json]
+install: "npm install --no-audit --no-fund"
+lint: "npx vue-tsc --noEmit"
+check_tests_collect: "npx vue-tsc --noEmit"
+test: "npx vitest run --reporter=default --reporter=junit --outputFile.junit=.factory/junit.xml"
+test_one: "npx vitest run --reporter=default --reporter=junit --outputFile.junit=.factory/junit.xml {files}"
+test_framework: vitest
+test_libs: ["@vue/test-utils", "vitest", "jsdom"]
+build: "npx vite build"
+run_local: "npx vite --port {port} --host 127.0.0.1 --strictPort"
+port: 5173
+health: /
+health_any: true
+start_seconds: 60
+framework: vue
+lang: TypeScript
+test_ext: .test.ts
+test_dir: src
+new_test: "src/task_{id}{n}.test.ts"
+example_test: src/App.test.ts
+source_dir: src
+provides:
+  - "Vue 3 app shell (src/main.ts, src/App.vue) with a status card calling GET /health"
+  - "Factory UI design system in src/ui/ (factory-ui.css + Vue components in src/ui/ui.ts)"
+  - "API helper src/api.ts (fetch('/api/...'), ApiError); /api is proxied to the backend in development"
+  - "Vitest + @vue/test-utils + jsdom test setup with an example test (src/App.test.ts)"
+context_files: [src/App.vue, src/api.ts, src/ui/ui.ts, src/App.test.ts]

@@ -1,0 +1,31 @@
+# Angular 21 frontend (standalone components, zoneless, signals; Vitest through `ng test`; strict templates).
+# The Factory UI design system (standards/design-system) is copied to src/ui/ at scaffold time (core/ui_libs.py).
+name: angular
+kind: frontend
+detect: [angular.json]
+install: "npm install --no-audit --no-fund"
+lint: "npx tsc -p tsconfig.app.json --noEmit"
+check_tests_collect: "npx tsc -p tsconfig.spec.json --noEmit"
+test: "npx ng test --watch=false --reporters=default --reporters=junit --output-file=.factory/junit.xml"
+test_one: "npx ng test --watch=false {include_files} --reporters=default --reporters=junit --output-file=.factory/junit.xml"
+test_framework: "Angular CLI (ng test, Vitest)"
+test_libs: ["@angular/core/testing", "@angular/common/http/testing", "vitest", "jsdom"]
+build: "npx ng build"
+run_local: "npx ng serve --port {port} --host 127.0.0.1"
+port: 4200
+health: /
+health_any: true
+start_seconds: 150
+framework: Angular
+lang: TypeScript
+test_ext: .spec.ts
+test_dir: src/app
+new_test: "src/app/task_{id}{n}.spec.ts"
+example_test: src/app/app.spec.ts
+source_dir: src/app
+provides:
+  - "Angular 21 app shell (src/main.ts, src/app/app.ts) with a status card calling GET /health"
+  - "Factory UI design system in src/ui/ (factory-ui.css in angular.json styles + standalone components in src/ui/ui.ts)"
+  - "ApiService (src/app/api.service.ts: get/post/put/delete on /api/..., ApiError); /api is proxied to the backend"
+  - "HttpClient provided (app.config.ts); Vitest test setup with an example TestBed test (src/app/app.spec.ts)"
+context_files: [src/app/app.ts, src/app/api.service.ts, src/ui/ui.ts, src/app/app.spec.ts]

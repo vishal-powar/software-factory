@@ -183,6 +183,33 @@ def _base_styles(sup, ws: Path, pdir: Path, prof: dict, before: StepResult) -> N
                  what=f"{why}: added a neutral base stylesheet ({what}), 0 tokens")
 
 
+def _copy_template(tpl: Path, dest: Path, app_name: str) -> None:
+    shutil.copytree(tpl, dest, dirs_exist_ok=True)
+    for f in dest.rglob("*"):
+        if f.is_file() and (f.suffix in TEXT_SUFFIXES or f.name in ("Dockerfile", ".gitignore")):
+            text = f.read_text(encoding="utf-8")
+            if "{{app_name}}" in text:
+                f.write_text(text.replace("{{app_name}}", app_name), encoding="utf-8")
+
+
+def _restore_template(dest: Path, tpl: Path, app_name: str) -> None:
+    """Put a frontend back to its plain template (node_modules goes too: it may hold half an install)."""
+    shutil.rmtree(dest, ignore_errors=True)
+    _copy_template(tpl, dest, app_name)
+
+
+def _setup_ui(sup, dest: Path, tpl: Path, stack: str, app_name: str) -> None:
+    """The run's UI library, set up by code before any model sees the app (core/ui_setup.py). One choice per run."""
+    import json as _json
+
+    from core import ui_setup
+    opts = _json.loads((sup.rd / "options.json").read_text(encoding="utf-8")) if (sup.rd / "options.json").exists() else {}
+    wanted = ui_setup.choice(opts)
+    used, note = ui_setup.setup(dest, stack, wanted, lambda: _restore_template(dest, tpl, app_name))
+    sup.state.extra["ui_library"] = used
+    sup.log.emit("notice", phase="scaffold", what=f"UI library: {note}")
+
+
 def scaffold(sup) -> None:
     if sup.existing_repo:
         return scaffold_existing(sup)
@@ -200,12 +227,9 @@ def scaffold(sup) -> None:
                                                             f"tasks for the {part.role} will be skipped")
             continue
         dest = ws / part.role
-        shutil.copytree(tpl, dest, dirs_exist_ok=True)
-        for f in dest.rglob("*"):
-            if f.is_file() and (f.suffix in TEXT_SUFFIXES or f.name in ("Dockerfile", ".gitignore")):
-                text = f.read_text(encoding="utf-8")
-                if "{{app_name}}" in text:
-                    f.write_text(text.replace("{{app_name}}", bp.app_name), encoding="utf-8")
+        _copy_template(tpl, dest, bp.app_name)
+        if part.role == "frontend":
+            _setup_ui(sup, dest, tpl, part.stack, bp.app_name)
         parts[part.role] = part.stack
         sup.log.emit("doc_written", phase="scaffold", name=f"{part.role}/ from template {part.stack}")
     sup.state.extra["workspace"] = str(ws)
@@ -216,6 +240,16 @@ def scaffold(sup) -> None:
     for role, stack in parts.items():
         prof, pdir = load_profile(stack), ws / role
         inst = run_step(pdir, prof, "install")
+        if not inst.ok and role == "frontend" and sup.state.extra.get("ui_library", "factory") != "factory":
+            # the chosen UI library's packages did not install: plain template + Factory UI, then try again
+            tpl = path_setting("stacks") / stack / "template"
+            _restore_template(pdir, tpl, bp.app_name)
+            from core import ui_libs
+            ui_libs.install_design_system(pdir, stack)
+            sup.log.emit("notice", phase="scaffold", what=f"{sup.state.extra['ui_library']} did not install; "
+                                                          "the frontend uses Factory UI")
+            sup.state.extra["ui_library"] = "factory"
+            inst = run_step(pdir, prof, "install")
         if not inst.ok:
             raise RuntimeError(f"installing the {role} template failed:\n{inst.output[-1500:]}")
         lint, build, tests = run_step(pdir, prof, "lint"), run_step(pdir, prof, "build"), run_step(pdir, prof, "test")

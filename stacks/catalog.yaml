@@ -6,8 +6,20 @@
   tags: [python, fastapi, rest, api, crud, sqlite, postgres]
 - id: react-vite-ts
   kind: frontend
-  status: planned        # milestone M2
-  tags: [react, typescript, vite, web, ui, dashboard]
+  status: ready          # Factory UI design system included (src/ui)
+  tags: [react, typescript, vite, web, ui, dashboard, spa]
+- id: vue-vite-ts
+  kind: frontend
+  status: ready          # Factory UI design system included (src/ui)
+  tags: [vue, typescript, vite, web, ui, dashboard, spa]
+- id: vanilla-vite
+  kind: frontend
+  status: ready          # plain HTML/JS, Factory UI design system included (src/ui)
+  tags: [javascript, html, vanilla, static, web, ui, simple]
+- id: angular
+  kind: frontend
+  status: ready          # Angular 21 standalone; Factory UI design system included (src/ui)
+  tags: [angular, typescript, web, ui, dashboard, enterprise, spa]
 - id: node-express-ts
   kind: backend
   status: planned        # milestone M3

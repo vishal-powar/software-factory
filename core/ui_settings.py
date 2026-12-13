@@ -60,6 +60,10 @@ def fields() -> list[dict]:
          "max": 100, "hint": "Reported only."},
         {"path": "factory.quality.ui_base_styles", "label": "UI base styles", "type": "choice",
          "choices": ["auto", "off"], "hint": "A frontend with no styling of its own gets a neutral stylesheet."},
+        {"path": "factory.quality.ui_library", "label": "UI library for new apps", "type": "choice",
+         "choices": ["factory", "tailwind", "bootstrap", "shadcn"],
+         "hint": "factory = the Factory UI design system; tailwind/bootstrap add that library on top; shadcn = "
+                 "shadcn/ui + Tailwind (React only). Existing apps keep their own look."},
         {"path": "factory.quality.review.rules", "label": "Rule checks (code standards)", "type": "bool",
          "hint": "Free checks from standards/rules.yaml on every passing attempt."},
         {"path": "factory.quality.review.ai", "label": "AI review", "type": "choice",

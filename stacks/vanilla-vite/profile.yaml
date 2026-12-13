@@ -1,0 +1,30 @@
+# Plain HTML + JavaScript (ES modules) frontend, bundled by Vite, tested with Vitest + jsdom. No framework.
+# The Factory UI design system (standards/design-system) is copied to src/ui/ at scaffold time (core/ui_libs.py).
+name: vanilla-vite
+kind: frontend
+detect: [package.json]
+install: "npm install --no-audit --no-fund"
+check_tests_collect: "npx vitest list {files}"
+test: "npx vitest run --reporter=default --reporter=junit --outputFile.junit=.factory/junit.xml"
+test_one: "npx vitest run --reporter=default --reporter=junit --outputFile.junit=.factory/junit.xml {files}"
+test_framework: vitest
+test_libs: ["vitest", "jsdom"]
+build: "npx vite build"
+run_local: "npx vite --port {port} --host 127.0.0.1 --strictPort"
+port: 5173
+health: /
+health_any: true
+start_seconds: 60
+framework: vanilla
+lang: JavaScript
+test_ext: .test.js
+test_dir: src
+new_test: "src/task_{id}{n}.test.js"
+example_test: src/app.test.js
+source_dir: src
+provides:
+  - "Plain HTML/JS app shell (index.html, src/main.js, src/app.js) with a status card calling GET /health"
+  - "Factory UI design system in src/ui/ (factory-ui.css classes + src/ui/ui.js for tabs, dialogs, theme)"
+  - "API helper src/api.js (api('/items') -> /api/items, ApiError, esc() for safe HTML)"
+  - "Vitest + jsdom test setup with an example test (src/app.test.js)"
+context_files: [index.html, src/app.js, src/api.js, src/app.test.js]

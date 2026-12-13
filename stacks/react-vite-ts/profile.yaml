@@ -1,0 +1,31 @@
+# React 19 + Vite + TypeScript frontend. Commands run inside the part's folder (workspaces/<run>/frontend/).
+# The Factory UI design system (standards/design-system) is copied to src/ui/ at scaffold time (core/ui_libs.py).
+name: react-vite-ts
+kind: frontend
+detect: [package.json]
+install: "npm install --no-audit --no-fund"
+lint: "npx tsc --noEmit"
+check_tests_collect: "npx tsc --noEmit"
+test: "npx vitest run --reporter=default --reporter=junit --outputFile.junit=.factory/junit.xml"
+test_one: "npx vitest run --reporter=default --reporter=junit --outputFile.junit=.factory/junit.xml {files}"
+test_framework: vitest
+test_libs: ["@testing-library/react", "@testing-library/user-event", "vitest", "jsdom"]
+build: "npx vite build"
+run_local: "npx vite --port {port} --host 127.0.0.1 --strictPort"
+port: 5173
+health: /
+health_any: true
+start_seconds: 60
+framework: react
+lang: TypeScript
+test_ext: .test.tsx
+test_dir: src
+new_test: "src/task_{id}{n}.test.tsx"
+example_test: src/App.test.tsx
+source_dir: src
+provides:
+  - "React 19 app shell (src/main.tsx, src/App.tsx) with a status card calling GET /health"
+  - "Factory UI design system in src/ui/ (factory-ui.css + React components in src/ui/ui.tsx)"
+  - "API helper src/api.ts (fetch('/api/...'), ApiError); /api is proxied to the backend in development"
+  - "Vitest + Testing Library + jsdom test setup with an example test (src/App.test.tsx)"
+context_files: [src/App.tsx, src/api.ts, src/ui/ui.tsx, src/App.test.tsx]

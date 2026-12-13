@@ -46,6 +46,12 @@ def run(sup, ws: Path) -> dict:
     except Exception as e:                               # noqa: BLE001
         out["error"] = str(e)[:300]
     finally:
+        try:
+            from core import database
+            if (tmp / "repo").exists() and database.compose_file(tmp / "repo"):
+                database.stop(tmp / "repo", sup.log.emit)     # the clone's own containers, before its folder goes
+        except Exception:  # noqa: BLE001
+            pass
         shutil.rmtree(tmp, ignore_errors=True)
     sup.log.emit("fresh_check", phase="integration", **out)
     return out

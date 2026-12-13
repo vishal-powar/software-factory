@@ -715,3 +715,28 @@ def test_a_task_whose_dependency_failed_is_skipped():
     tasks = [st.Task(id=1, title="api", status="stuck"), st.Task(id=2, title="ui", depends_on=[1]),
              st.Task(id=3, title="other", status="unverified"), st.Task(id=4, title="x", depends_on=[3])]
     assert sizing.blocked_by(tasks, tasks[1]) == [1] and sizing.blocked_by(tasks, tasks[3]) == []
+
+
+# ---------------------------------------------------------------- item 22: stop the run's database at the end
+def test_database_stop_runs_compose_down(monkeypatch, tmp_path):
+    from core import database
+    (tmp_path / "docker-compose.yml").write_text("services:\n  db:\n    image: postgres:17\n", encoding="utf-8")
+    ran = []
+    monkeypatch.setattr(database, "_run", lambda cmd, cwd, timeout=300: ran.append(cmd) or (True, ""))
+    log = _Log()
+    assert database.stop(tmp_path, log.emit) and "down" in ran[0] and "-v" not in ran[0]
+    assert database.stop(tmp_path / "none", log.emit) and len(ran) == 1          # nothing to stop
+
+
+def test_run_end_stops_the_database(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from core import database, supervisor
+    (tmp_path / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    stopped = []
+    monkeypatch.setattr(database, "stop", lambda ws, emit: stopped.append(ws) or True)
+    sup = supervisor.Supervisor.__new__(supervisor.Supervisor)
+    sup.log = _Log()
+    sup.state = SimpleNamespace(extra={"workspace": str(tmp_path), "repo": "x"})
+    monkeypatch.setattr(supervisor.Supervisor, "existing_repo", property(lambda self: True))
+    sup._stop_database()
+    assert stopped == [tmp_path]

@@ -129,6 +129,18 @@ def prepare(ws: Path, dirs: list[str], emit) -> dict:
     return {"env_files": made, "database": up, "seeded": seeded}
 
 
+def stop(ws: Path, emit) -> bool:
+    """docker compose down (the data volume is kept): frees the database port for the next run (12 Dec: 5432 stayed
+    taken between runs). True when it stopped or there was nothing to stop."""
+    compose = compose_file(ws)
+    if not compose:
+        return True
+    ok, out = _run(f'docker compose -f "{compose.name}" down', ws, 180)
+    emit("notice", what="database: stopped (docker compose down)" if ok else
+         f"database: could not stop it: {out[-300:]}")
+    return ok
+
+
 def reset(ws: Path, dirs: list[str], emit) -> bool:
     """Before the final check: reset the database with the repo's own scripts (as from a fresh clone)."""
     if not compose_file(ws):

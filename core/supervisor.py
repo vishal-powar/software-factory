@@ -201,6 +201,25 @@ class Supervisor:
             n += 1
             stop.wait(5)
 
+    def _workspace_db(self):
+        ws = self.state.extra.get("workspace")
+        if not (self.existing_repo and ws and Path(ws).exists()):
+            return None
+        from core import database
+        return Path(ws) if database.compose_file(Path(ws)) else None
+
+    def _stop_database(self) -> None:
+        """The run's database container stops when the run ends, however it ends (database.stop_at_end)."""
+        if not (config("factory").get("database") or {}).get("stop_at_end", True):
+            return
+        try:
+            ws = self._workspace_db()
+            if ws:
+                from core import database
+                database.stop(ws, self.log.emit)
+        except Exception:  # noqa: BLE001 - cleanup must never hide the run's result
+            pass
+
     def _resume_workspace(self) -> None:
         """A resumed run starts from the last green commit: a task cut off mid-build left half-made edits that the
         next task's gate would count as its own. That task goes back to waiting and is built again."""
@@ -240,6 +259,7 @@ class Supervisor:
             return self._run()
         finally:
             stop.set()
+            self._stop_database()
             (self.rd / "heartbeat").unlink(missing_ok=True)
 
     def _start_addons(self, stop: threading.Event) -> None:
@@ -267,6 +287,10 @@ class Supervisor:
         self.log.emit("run_start", mode=self.state.mode, resumed=resumed)
         if resumed:
             self._resume_workspace()
+            ws = self._workspace_db() if "scaffold" in self.state.phases_done else None
+            if ws:                                   # stopped at the end of the last start: up again
+                from core import database
+                database.start(ws, self.log.emit)
         self._quota_check()
         if not resumed:
             self._record_settings()

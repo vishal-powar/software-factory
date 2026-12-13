@@ -79,6 +79,11 @@ def create_run(spec_text: str, overrides: dict | None = None, mode: str = "new",
     return run_id
 
 
+def push_requested(opts: dict) -> bool:
+    """The start option push=yes (true/1) is the only thing that lets a run push."""
+    return str((opts or {}).get("push", "")).strip().lower() in ("yes", "true", "1")
+
+
 def _local_hm(ts: str) -> str:
     """Event time (UTC) -> local HH:MM:SS for reports."""
     return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc).astimezone().strftime("%H:%M:%S")
@@ -319,9 +324,9 @@ class Supervisor:
         return str(opts.get("branch") or (config("factory").get("delivery") or {}).get("target_branch") or "").strip()
 
     def push_enabled(self) -> bool:
-        opts = json.loads((self.rd / "options.json").read_text(encoding="utf-8")) \
-            if (self.rd / "options.json").exists() else {}
-        return bool(self.target_branch()) or str(opts.get("push", "")).lower() in ("yes", "true", "1")
+        """Push only when the run was asked to (start option push=yes). A target branch alone no longer pushes: after
+        the contest, a run on any repo with a remote pushed straight to its main (delivery.target_branch: main)."""
+        return push_requested(self._options())
 
     def push_progress(self, why: str) -> None:
         """With a target branch (main): push after every green task, so main always holds the latest good work

@@ -27,15 +27,15 @@ models:
 
 factory:
   delivery:
-    target_branch: main
+    target_branch: ""                            # after the contest: a new branch factory/<run> (was main on 12 Dec)
   addons:
     issues: false                                # change requests come as plain text (control screen)
   budgets:
     task_attempts: 3
     same_error_limit: 2
     max_tasks: 10
-    task_tokens: 120000
-    run_tokens: 2000000
+    task_tokens: 60000                           # was 120000 on contest day: one task must not eat a model's daily 200K
+    run_tokens: 500000                           # was 2000000: about what three free Groq keys allow in a day
   control:
     team_display: Bot the Builders
 

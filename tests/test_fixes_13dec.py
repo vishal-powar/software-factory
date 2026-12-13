@@ -543,3 +543,21 @@ def test_smallest_fits_judges_the_smallest_prompt(monkeypatch, tmp_path):
     assert builder.smallest_fits(tmp_path, {"id": 1, "title": "t"}, [], "", [])
     monkeypatch.setattr(builder, "request_tokens", lambda *a, **k: 50000)
     assert not builder.smallest_fits(tmp_path, {"id": 1, "title": "t"}, [], "", [])
+
+
+# ---------------------------------------------------------------- item 16: attempts respect the deadline
+def test_aider_gets_only_the_time_left(monkeypatch, tmp_path):
+    builder, cmds = _builder_env(monkeypatch, lambda m: 3000)
+    seen = []
+    monkeypatch.setattr(builder, "run_aider", lambda cmd, cwd, env, timeout=600: (
+        seen.append(timeout) or ("Applied edit to x\nTokens: 3.0k sent, 200 received.", 0, False)))
+    ok, _ = builder.build_task(tmp_path, {"id": 1, "title": "t"}, [], "", None, [], log=_Log(), attempt=1,
+                               timeout=200)
+    assert ok and seen and 170 <= seen[0] <= 200
+
+
+def test_no_attempt_starts_without_time_to_finish(monkeypatch):
+    from core import build_loop
+    monkeypatch.setattr(build_loop, "config", lambda name: {"budgets": {"reserve_minutes": 6,
+                                                                         "min_attempt_seconds": 180}})
+    assert build_loop._reserve_s() == 360 and build_loop._min_attempt_s() == 180

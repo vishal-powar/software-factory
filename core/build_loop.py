@@ -851,9 +851,12 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
                 test_files = _write_task_tests(sup, ws, pdir, prof, task, criteria, conventions)
                 task_base, feedback = git.head(ws), None
                 max_attempts += 1 if attempt == max_attempts else 0
-            if guard.time_left() < _reserve_s():
-                log.emit("budget", phase="build", task=task.id, what="time reserve reached; no more attempts")
-                break
+        spare = guard.time_left() - _reserve_s()
+        if spare < _min_attempt_s():
+            # an attempt that cannot finish before the reserve only eats integration's time (and is thrown away)
+            log.emit("budget", phase="build", task=task.id,
+                     what=f"time reserve reached ({int(max(spare, 0))} s left before it); no more attempts")
+            break
         task.attempts = attempt
         task.status = "building"
         sup.save()
@@ -873,7 +876,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
             read = read + [f for f in refs if f not in read]
         ran, out = builder_mod.build_task(pdir, task.model_dump(), criteria, conventions, feedback, files,
                                           log=log, attempt=attempt, existing_repo=sup.existing_repo,
-                                          read_files=read)
+                                          read_files=read, timeout=min(600.0, spare - _GATE_S))
         if not ran:
             log.emit("edit_errors", phase="build", task=task.id, attempt=attempt, errors=[out[-400:]])
         _protect_tests(sup, ws, pdir, prof, task, task_base, test_files)
@@ -1178,6 +1181,14 @@ def _test_doctor(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria:
     git._git(ws, "commit", "-q", "-m", f"test: corrected by the test doctor (task {task.id})", "--", rel, check=False)
     sup.log.emit("guard", phase="build", task=task.id, guard="test doctor", what=f"corrected the test {file}: {why}")
     return True
+
+
+_GATE_S = 90.0          # time kept after the builder for the gate (tests, lint, build) of the same attempt
+
+
+def _min_attempt_s() -> float:
+    """The least time worth starting an attempt with: a short builder call plus its gate."""
+    return float(config("factory")["budgets"].get("min_attempt_seconds", 180))
 
 
 def _reserve_s() -> float:

@@ -195,7 +195,7 @@ def run_aider(cmd: list[str], cwd: Path, aider_env: dict, timeout: float = 600) 
 
 def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: str, feedback: str | None,
                files: list[str], *, log: EventLog, attempt: int, existing_repo: bool = False,
-               read_files: list[str] | None = None) -> tuple[bool, str]:
+               read_files: list[str] | None = None, timeout: float = 600.0) -> tuple[bool, str]:
     """read_files: reference docs Aider may read but not edit (e.g. the project's own pattern files)."""
     """Returns (ran_ok, output). ran_ok=False means Aider itself failed on every model (not a test failure)."""
     if mock_llm():
@@ -246,7 +246,11 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
                       f"{len(read_files)} reference file(s), feedback cut to {lv['fb']} chars "
                       f"(~{min(sizes[e] for e in chain)} tokens)")
     last = ""
+    ends = time.monotonic() + max(timeout, 30.0)       # the whole attempt, every model of the chain, ends by then
     for i, entry in enumerate(chain):
+        if ends - time.monotonic() < 30:
+            last = last or "TIME_UP: no time left in this attempt for another model"
+            break
         provider = entry.split(":", 1)[0]
         cmd = ["aider", "--model", aider_model(entry), "--message", msg, "--yes-always", "--no-auto-commits",
                "--no-dirty-commits", "--no-show-model-warnings", "--no-check-update", "--no-analytics",
@@ -272,7 +276,7 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
             continue
         guards.pace(entry, est, guards.tpm_of(entry), log=log)
         t0 = time.monotonic()
-        out, code, cut = run_aider(cmd, part_dir, aider_env, timeout=600)
+        out, code, cut = run_aider(cmd, part_dir, aider_env, timeout=int(max(30, ends - time.monotonic())))
         sent, recv = _tokens(out)
         guards.record(entry, sent + recv)
         if out.count("Tokens:") == 1 and sent:   # one model call: learn how far our size estimate is off

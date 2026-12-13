@@ -112,3 +112,90 @@ def test_still_weak_after_one_rewrite_is_kept_with_a_note(monkeypatch, tmp_path)
     files, calls, sup, _ = _writer(monkeypatch, tmp_path, [weak, weak])
     assert files == ["tests/test_task_1.py"] and calls["writer"] == 2
     assert any("kept with a note" in d.get("what", "") for t, d in sup.log.events)
+
+
+# ---------------------------------------------------------------- part 3: end-of-run pass
+def _end_env(monkeypatch, tmp_path, test_results, bad_calls=(), judge=(), doctor=False, retry_status="unverified",
+             time_ok=True):
+    import subprocess
+    from core import build_loop, state as st, test_review
+    from tools.runner import StepResult
+    ws = tmp_path / "ws"
+    (ws / "test").mkdir(parents=True)
+    for c in (["git", "init", "-q", "-b", "main"],):
+        subprocess.run(c, cwd=ws, check=True)
+    (ws / "test" / "task_1.test.ts").write_text("it('a', () => {})\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=ws, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "partial"], cwd=ws, check=True)
+    task = st.Task(id=1, title="t", criteria=["AC-1"], part="backend", status="unverified")
+    sup = _sup(tmp_path, {"workspace": str(ws), "part_dirs": {"backend": "."}, "profiles": {"backend": {"test_one": "x"}}})
+    sup.state.tasks = [task]
+    sup.save = lambda: None
+    sup.check_control = lambda: None
+    pushed = []
+    sup.push_progress = lambda m: pushed.append(m)
+    sup.state.green_sha = None
+    build_loop.mark_known_failing(sup, "backend", 1, ["test/task_1.test.ts::a"])
+    results = iter(test_results)
+    monkeypatch.setattr(build_loop, "run_step", lambda *a, **k: StepResult(ok=True, tests=next(results), output="out"))
+    monkeypatch.setattr(build_loop, "_bad_calls", lambda *a, **k: list(bad_calls))
+    monkeypatch.setattr(test_review, "judge", lambda *a, **k: list(judge))
+    calls = {"doctor": 0, "retry": 0}
+
+    def fake_doctor(*a, **k):
+        calls["doctor"] += 1
+        return doctor
+    monkeypatch.setattr(build_loop, "_test_doctor", fake_doctor)
+
+    def fake_build_one(sup_, ws_, t, stack, guard, retry_tests=None, attempts=None):
+        calls["retry"] += 1
+        assert retry_tests == ["test/task_1.test.ts"] and attempts == 1
+        assert not sup_.state.extra["known_failing"]["backend"]          # the retry's gate counts them
+        t.status = retry_status
+    monkeypatch.setattr(build_loop, "build_one", fake_build_one)
+    monkeypatch.setattr(build_loop, "_time_for_attempt", lambda g: time_ok)
+    build_loop.end_pass(sup, ws, {"backend": "existing"}, None)
+    return task, calls, sup, ws, pushed
+
+
+FAIL = {"test/task_1.test.ts::a": False}
+PASS = {"test/task_1.test.ts::a": True}
+
+
+def test_end_pass_done_when_tests_pass_now(monkeypatch, tmp_path):
+    task, calls, sup, ws, _ = _end_env(monkeypatch, tmp_path, [PASS])
+    assert task.status == "done" and calls == {"doctor": 0, "retry": 0}
+    assert not sup.state.extra["known_failing"]["backend"]
+
+
+def test_end_pass_no_evidence_means_the_test_stands(monkeypatch, tmp_path):
+    task, calls, sup, ws, _ = _end_env(monkeypatch, tmp_path, [FAIL, FAIL], retry_status="done",
+                                       judge=[{"file": "f", "test": "a", "verdict": "wrong_call", "evidence": "e"}])
+    assert calls == {"doctor": 0, "retry": 1} and task.status == "done"   # judge not even asked; builder fixed it
+
+
+def test_end_pass_reopens_a_test_only_when_judge_and_doctor_agree(monkeypatch, tmp_path):
+    wrong = [{"file": "test/task_1.test.ts", "test": "a", "verdict": "wrong_call", "evidence": "no route"}]
+    task, calls, *_ = _end_env(monkeypatch, tmp_path, [FAIL, PASS], bad_calls=["GET /terminals"], judge=wrong,
+                               doctor=True)
+    assert task.status == "done" and calls == {"doctor": 1, "retry": 0}
+
+
+def test_end_pass_judge_says_test_is_fine_so_doctor_is_not_called(monkeypatch, tmp_path):
+    ok = [{"file": "test/task_1.test.ts", "test": "a", "verdict": "ok", "evidence": ""}]
+    task, calls, *_ = _end_env(monkeypatch, tmp_path, [FAIL, FAIL], bad_calls=["x"], judge=ok)
+    assert calls == {"doctor": 0, "retry": 1}
+
+
+def test_end_pass_parks_what_still_fails(monkeypatch, tmp_path):
+    task, calls, sup, ws, pushed = _end_env(monkeypatch, tmp_path, [FAIL, FAIL], retry_status="stuck")
+    assert task.status == "unverified" and calls["retry"] == 1
+    assert not (ws / "test" / "task_1.test.ts").exists()
+    why = (sup.rd / "pending_tests" / "backend" / "test__task_1.test.ts.why.md").read_text(encoding="utf-8")
+    assert "Still failing at the end" in why and "test/task_1.test.ts::a" in why
+    assert sup.state.green_sha and pushed and not sup.state.extra["known_failing"]["backend"]
+
+
+def test_end_pass_without_time_parks_without_a_retry(monkeypatch, tmp_path):
+    task, calls, sup, ws, _ = _end_env(monkeypatch, tmp_path, [FAIL], time_ok=False)
+    assert calls == {"doctor": 0, "retry": 0} and not (ws / "test" / "task_1.test.ts").exists()

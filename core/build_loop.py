@@ -526,6 +526,12 @@ def build_all(sup) -> None:
             sup.save()
     if changes.apply_pending(sup):            # a change arrived during the last task: build its tasks too
         return build_all(sup)
+    try:
+        end_pass(sup, ws, parts, guard)
+    except Exception as e:  # noqa: BLE001 - the end pass is a bonus: the run's result must stand without it
+        if type(e).__name__ == "StopRun":
+            raise
+        sup.log.emit("error", phase="build", error=f"end-of-run pass failed: {e}"[:300])
     sup.state.current_task = None
     sup.save()
 
@@ -850,7 +856,10 @@ def _restore_test_fields(ws: Path, rel: str, base: str) -> bool:
     return changed
 
 
-def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
+def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_tests: list[str] | None = None,
+              attempts: int | None = None) -> None:
+    """retry_tests: the end-of-run retry of a partial task: its tests are kept as they are (no test writing, no
+    split), and the attempts start from the code already committed. attempts: a cap for this call."""
     from core import changes
     role = task.part
     pdir, prof = part_info(sup, role, stack)
@@ -875,7 +884,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
         if role == "backend":
             criteria = contract.api_criteria(sup.rd, criteria)
     from core import sizing
-    while not builder_mod.smallest_fits(pdir, task.model_dump(), criteria, conventions, list(task.files)):
+    while retry_tests is None and not builder_mod.smallest_fits(pdir, task.model_dump(), criteria, conventions, list(task.files)):
         new = sizing.split_task(sup.state.tasks, task)        # too big for one request: build it in two halves
         if new is None:
             break
@@ -885,11 +894,12 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
         sup.save()
         criteria = [c for c in criteria if c["id"] in task.criteria]
     before_tests = git.head(ws)
-    test_files = _write_task_tests(sup, ws, pdir, prof, task, criteria, conventions)
+    test_files = list(retry_tests) if retry_tests is not None else \
+        _write_task_tests(sup, ws, pdir, prof, task, criteria, conventions)
     task_base = git.head(ws)
 
     feedback = None
-    max_attempts = guard.task_attempts      # per task: an extra attempt here must not change other tasks
+    max_attempts = attempts or guard.task_attempts   # per task: an extra attempt here must not change other tasks
     existing_won = False
     doctored = False
     no_edit = False
@@ -1359,6 +1369,113 @@ def park_test(sup, role: str, task_id: int, rel: str, text: str, why: str) -> No
     (d / (name + ".why.md")).write_text(f"# {rel}\n\nTask {task_id} ({role}).\n\n{why}\n", encoding="utf-8")
     sup.state.extra.setdefault("parked_tests", []).append({"role": role, "task": task_id, "file": rel,
                                                            "why": why[:400]})
+
+
+def _owned_failing(sup, role: str, task_id: int) -> list[str]:
+    owners = sup.state.extra.get("known_failing_task") or {}
+    return [k.split(":", 1)[1] for k, v in owners.items() if v == task_id and k.startswith(role + ":")]
+
+
+def unmark_known_failing(sup, role: str, task_id: int) -> list[str]:
+    """Undo mark_known_failing for one task (before its end-of-run retry, or once its tests pass or are parked)."""
+    mine = _owned_failing(sup, role, task_id)
+    known = (sup.state.extra.get("known_failing") or {}).get(role, [])
+    sup.state.extra.setdefault("known_failing", {})[role] = [t for t in known if t not in mine]
+    for t in mine:
+        sup.state.extra["known_failing_task"].pop(f"{role}:{t}", None)
+    return mine
+
+
+def _time_for_attempt(guard: Guard) -> bool:
+    return guard.time_left() - _reserve_s() >= _min_attempt_s()
+
+
+def end_pass(sup, ws: Path, parts: dict, guard: Guard) -> None:
+    """After the last task: one more look at every partial task, in order.
+    1. Its failing tests may pass now (a later task added what was missing): done.
+    2. A test is reopened ONLY with evidence that the test is wrong: a call the app cannot answer (checked by code)
+       or every failing call got 404/401. Then the Test Judge (with the failure) must also say wrong_call/wrong_shape,
+       and the test doctor rewrites it under its "must improve" rule. Tests stay the baseline otherwise.
+    3. If time allows, one builder attempt with the tests as they are, starting from the committed code.
+    4. Still failing: the test files are parked (runs/<id>/pending_tests, then factory-logs/pending-tests/) and
+       removed from the project, so the delivered branch has no failing tests."""
+    from core import test_review
+    log = sup.log
+    for task in [t for t in sup.state.tasks if t.status == "unverified" and t.part in parts]:
+        role = task.part
+        pdir, prof = part_info(sup, role, parts[role])
+        files = sorted({t.split("::")[0] for t in _owned_failing(sup, role, task.id)})
+        files = [f for f in files if (pdir / f).is_file()]
+        if not files or not prof.get("test_one"):
+            continue
+        sup.check_control()
+        unmark_known_failing(sup, role, task.id)
+        log.emit("station", phase="build", task=task.id, station="end-of-run retry")
+        now = run_step(pdir, prof, "test_one", files)
+        still = [t for t, ok in now.tests.items() if not ok]
+        if now.tests and not still:
+            _end_done(sup, task, "its tests pass now (a later task added what was missing)")
+            continue
+        criteria = _criteria(sup, task.criteria)
+        evidence = _bad_calls(pdir, task, files)
+        if not evidence and _all_unreachable(now.output, {"failing_tests": still}):
+            evidence = ["every failing call got 404/401 back"]
+        if evidence and _time_for_attempt(guard):
+            texts = {f: (pdir / f).read_text(encoding="utf-8", errors="replace") for f in files}
+            try:
+                verdicts = test_review.judge(sup, task, criteria, texts, pdir, failure=now.output)
+            except Exception as e:  # noqa: BLE001
+                verdicts = []
+                log.emit("notice", phase="build", task=task.id, what=f"test judge skipped: {e}"[:200])
+            _record_verdicts(sup, role, verdicts, 3)
+            wrong = [v for v in verdicts if v["verdict"] in test_review.WRONG]
+            log.emit("guard", phase="build", task=task.id, guard="end-of-run test check",
+                     what=f"evidence the test may be wrong ({'; '.join(evidence[:2])[:200]}); judge: "
+                          + (", ".join(test_review.line(v) for v in wrong[:2])[:300] if wrong else
+                             "the tests stand"))
+            base = f"{task.sha}~1" if task.sha else git.head(ws)          # the doctor sees the task's code change
+            if wrong and _test_doctor(sup, ws, pdir, prof, task, criteria, files, {"failing_tests": still},
+                                      now.output, base):
+                now = run_step(pdir, prof, "test_one", files)
+                still = [t for t, ok in now.tests.items() if not ok]
+                if now.tests and not still:
+                    _end_done(sup, task, "a wrong test was corrected (judge and test doctor agreed)")
+                    continue
+        if _time_for_attempt(guard):
+            build_one(sup, ws, task, parts[role], guard, retry_tests=files, attempts=1)
+            if task.status == "done":
+                unmark_known_failing(sup, role, task.id)
+                continue
+            if task.status == "stuck":                     # the retry failed: the committed partial code stays
+                task.status, task.stuck_reason = "unverified", None
+            unmark_known_failing(sup, role, task.id)
+            now = run_step(pdir, prof, "test_one", files)
+            still = [t for t, ok in now.tests.items() if not ok] or still
+        _park_failing(sup, ws, pdir, role, task, files, still, now.output)
+
+
+def _end_done(sup, task, why: str) -> None:
+    task.status = "done"
+    sup.log.emit("task_done", phase="build", task=task.id, sha=task.sha, end_pass=True, why=why)
+    sup.save()
+
+
+def _park_failing(sup, ws: Path, pdir: Path, role: str, task, files: list[str], still: list[str], output: str) -> None:
+    for rel in files:
+        text = (pdir / rel).read_text(encoding="utf-8", errors="replace")
+        fails = [t for t in still if _test_in_file(t, rel)]
+        park_test(sup, role, task.id, rel, text,
+                  f"Still failing at the end of the run ({len(fails)} test(s)): " + ", ".join(fails[:10])
+                  + "\n\nLast failure:\n```\n" + (output or "")[-1500:] + "\n```")
+        (pdir / rel).unlink(missing_ok=True)
+    sha = git.commit(ws, f"test: park the failing tests of partial task {task.id} (see factory-logs/pending-tests)")
+    if sha:
+        sup.state.green_sha = sha
+    sup.log.emit("guard", phase="build", task=task.id, guard="tests parked",
+                 what=f"{len(files)} test file(s) still failing at the end parked and removed from the project: "
+                      + ", ".join(files))
+    sup.save()
+    sup.push_progress(f"task {task.id}: failing tests parked")
 
 
 def mark_known_failing(sup, role: str, task_id: int, tests: list[str]) -> None:

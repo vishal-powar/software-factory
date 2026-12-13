@@ -375,9 +375,11 @@ def test_weak_patterns_find_self_reported_flags_and_empty_checks():
 def test_weak_tests_go_back_once(monkeypatch, tmp_path):
     build_loop, calls, pdir, prof = _setup_writer(monkeypatch, tmp_path, pass_before=False)
     from core import test_review
-    monkeypatch.setattr(test_review, "review", lambda *a, **k: ["x: passes for anything"])
+    monkeypatch.setattr(test_review, "review", lambda *a, **k: [
+        {"file": "tests/test_task_1.py", "test": "test_ac_1", "criterion": "AC-1", "verdict": "weak",
+         "evidence": "passes for anything"}])
     files = build_loop._write_task_tests(_fake_sup(tmp_path), pdir, pdir, prof, _task(), [{"id": "AC-1", "text": "x"}], "")
-    assert calls["writer"] == 2 and "WRONG implementation" in calls["feedback"] and files == ["tests/test_task_1.py"]
+    assert calls["writer"] == 2 and "weak ->" in calls["feedback"] and files == ["tests/test_task_1.py"]
 
 
 # ---------------------------------------------------------------- item 12: smaller prompt when nothing fits

@@ -598,16 +598,24 @@ def _write_task_tests(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, crit
                                       + "\n- ".join(bad_calls[:10]))
                         continue
                 from core import test_review
-                weak = test_review.review(sup, task, criteria, pdir, test_files)
-                if weak:
-                    log.emit("guard", phase="build", task=task.id, guard="test review",
-                             what=f"{len(weak)} weak spot(s) in the new tests"
-                                  + ("; sent back to the test writer" if t_try == 1 else "; kept (second try)")
-                                  + ": " + "; ".join(weak[:3])[:400])
-                    if t_try == 1:
-                        feedback_t = ("A reviewer found that a WRONG implementation would still pass these tests. "
-                                      "Make them check the real result:\n- " + "\n- ".join(weak[:8]))
-                        continue
+                verdicts = test_review.review(sup, task, criteria, pdir, test_files)
+                _record_verdicts(sup, role, verdicts, t_try)
+                if verdicts and t_try == 1:
+                    log.emit("guard", phase="build", task=task.id, guard="test judge",
+                             what=f"{len(verdicts)} test(s) judged not fair: sent back to the test writer once: "
+                                  + "; ".join(test_review.line(v) for v in verdicts[:3])[:400])
+                    feedback_t = test_review.feedback(verdicts)
+                    continue
+                if verdicts:                      # after the one rewrite: no third round
+                    dropped = _drop_wrong_files(sup, role, pdir, task, test_files, verdicts)
+                    log.emit("guard", phase="build", task=task.id, guard="test judge",
+                             what=f"{len(verdicts)} test(s) still judged not fair after one rewrite; "
+                                  + (f"dropped and parked (every test in them is wrong): {', '.join(dropped)}; "
+                                     if dropped else "")
+                                  + "the rest kept with a note: "
+                                  + "; ".join(test_review.line(v) for v in verdicts[:3])[:400])
+                    if not test_files:
+                        break
                 results = _pre_build_results(pdir, prof, test_files)
                 passing = _passing_too_early(sup, task, results)
                 if not passing:
@@ -1313,6 +1321,44 @@ def _fixer_feedback(sup, task, pdir: Path, feedback: str, edits) -> str | None:
         return None
     return (f"The code does not compile/lint. Cause: {out.get('cause', '')}\nDo exactly this: {out['instruction']}"
             f"\n\nThe errors:\n{errors[:1500]}")
+
+
+def _record_verdicts(sup, role: str, verdicts: list[dict], t_try: int) -> None:
+    """Judge verdicts per test file (state.extra.test_verdicts), for FACTORY.md and the end-of-run pass."""
+    store = sup.state.extra.setdefault("test_verdicts", {})
+    for v in verdicts:
+        store.setdefault(f"{role}:{v['file']}", []).append({**v, "round": t_try})
+
+
+def _drop_wrong_files(sup, role: str, pdir: Path, task, test_files: list[str], verdicts: list[dict]) -> list[str]:
+    """After the one rewrite: a test file whose every test is still wrong_call/wrong_shape cannot be a fair baseline.
+    It leaves the task (removed from test_files) and is parked under the run folder with the verdicts; a file with
+    some good tests stays, with its verdicts noted."""
+    from core import test_review
+    dropped = []
+    for rel in list(test_files):
+        wrong = {v["test"] for v in verdicts if v["file"] == rel and v["verdict"] in test_review.WRONG and v["test"]}
+        text = (pdir / rel).read_text(encoding="utf-8", errors="replace") if (pdir / rel).is_file() else ""
+        if not wrong or len(wrong) < max(1, test_review.count_tests(text)):
+            continue
+        park_test(sup, role, task.id, rel, text, "judged wrong before the build, twice: "
+                  + "; ".join(test_review.line(v) for v in verdicts if v["file"] == rel)[:1500])
+        (pdir / rel).unlink(missing_ok=True)
+        test_files.remove(rel)
+        dropped.append(rel)
+    return dropped
+
+
+def park_test(sup, role: str, task_id: int, rel: str, text: str, why: str) -> None:
+    """Keep a test the run could not use: runs/<id>/pending_tests/<role>/<file>, with a note next to it. Copied into
+    the project's factory-logs/pending-tests/ when the trail is written."""
+    d = sup.rd / "pending_tests" / role
+    d.mkdir(parents=True, exist_ok=True)
+    name = rel.replace("\\", "/").replace("/", "__")
+    (d / name).write_text(text, encoding="utf-8")
+    (d / (name + ".why.md")).write_text(f"# {rel}\n\nTask {task_id} ({role}).\n\n{why}\n", encoding="utf-8")
+    sup.state.extra.setdefault("parked_tests", []).append({"role": role, "task": task_id, "file": rel,
+                                                           "why": why[:400]})
 
 
 def mark_known_failing(sup, role: str, task_id: int, tests: list[str]) -> None:

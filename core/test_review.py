@@ -1,11 +1,15 @@
-"""Test review before the build: would a WRONG implementation still pass these new tests?
+"""The Test Judge, before the build: is each new test a fair, correct check of its criterion?
 
-Final run fc61: AC-3 "the plan satisfies every safety rule" was tested as expect(plan.safetySatisfied).toBe(true), a
-flag the code reports about itself, and AC-4 "maximises net revenue" as netRevenueUsd >= 0. Both pass for any code.
+Tests are the baseline the code is graded against, so they are settled BEFORE building and stay fixed after.
+Final run fc61: tests called routes the app does not have, invented fields, and asserted a flag the code reports
+about itself (expect(plan.safetySatisfied).toBe(true)); correct code could never pass, wrong code passed easily.
 
-1. weak_patterns(): free regex checks on the test text (self-reported flags, empty checks).
-2. ai_review(): one small call to the reviewer chain (not the test writer's model), for backend tasks and for any
-   task whose criteria ask for the best/most/least of something. quality.test_review: "ai" (default) | "rules" | "off".
+One verdict per test from a fixed list (VERDICTS), judged on intent, never on wording:
+1. weak_patterns(): free regex checks (self-reported flags, empty checks, optimise without an exact answer);
+2. judge(): one call to the reviewer chain (not the test writer's or the doctor's model) with the criteria, the API
+   contract, the app's routes and test helper. Facts code can check (routes, the helper's prefix) are checked by code
+   first (core/test_context.call_problems), so the judge is not asked to guess them.
+quality.test_review: "ai" (default) | "rules" | "off".
 """
 from __future__ import annotations
 
@@ -39,18 +43,50 @@ def weak_patterns(text: str, criteria: list[dict]) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def ai_review(sup, task, criteria: list[dict], texts: dict[str, str]) -> list[str]:
+VERDICTS = ("ok", "wrong_call", "wrong_shape", "not_in_criterion", "over_specified", "weak", "unclear")
+PROBLEMS = ("wrong_call", "wrong_shape", "not_in_criterion", "over_specified", "weak")
+WRONG = ("wrong_call", "wrong_shape")          # the test cannot be right: dropped if a rewrite does not fix it
+INSTRUCT = {
+    "wrong_call": "call only routes the app defines (or the one the task adds, per the API contract), through the "
+                  "project's test helper",
+    "wrong_shape": "use exactly the paths, fields and statuses of the API contract",
+    "not_in_criterion": "remove the assertions the criterion does not ask for",
+    "over_specified": "check the behaviour (a status, the one field that proves it, 'contains'), not exact text, "
+                      "order or numbers the criterion does not give",
+    "weak": "assert the real result, so a wrong implementation fails",
+}
+
+
+def judge(sup, task, criteria: list[dict], texts: dict[str, str], pdir=None, failure: str = "") -> list[dict]:
+    """One call to the Test Judge. Returns one dict per test: file, test, criterion, verdict, evidence."""
     from agents.base import run_agent
+    from core import contract
+    app = ""
+    if pdir is not None:
+        from core import test_context as tc
+        from core.build_loop import _test_helpers
+        app = "\n\n".join(x for x in (tc.route_index(pdir, list(getattr(task, "files", []) or []), 1800),
+                                       _test_helpers(pdir, 1500)) if x)
+    tests = "\n\n".join(f"--- {p} ---\n{t[:5000]}" for p, t in texts.items())
+    if failure:
+        tests += "\n\nHow these tests fail on the code built for them:\n" + failure[-1500:]
     out = run_agent("test_review", {
         "criteria": "\n".join(f"- {c['id']}: {c['text']}" for c in criteria),
-        "tests": "\n\n".join(f"--- {p} ---\n{t[:5000]}" for p, t in texts.items())},
+        "contract": contract.text_for(sup.rd) or "(none)", "app": app or "(not available)", "tests": tests},
         log=sup.log, phase="build", task=task.id)
-    return [f"{w.get('test', '?')}: {w.get('why', '')} Fix: {w.get('fix', '')}".strip()
-            for w in out.get("weak") or [] if isinstance(w, dict) and w.get("why")][:8]
+    found = []
+    for v in out.get("tests") or []:
+        if not isinstance(v, dict):
+            continue
+        verdict = str(v.get("verdict", "")).strip().lower()
+        found.append({"file": str(v.get("file", "")), "test": str(v.get("test", ""))[:160],
+                      "criterion": str(v.get("criterion", "")), "verdict": verdict if verdict in VERDICTS else "unclear",
+                      "evidence": str(v.get("evidence", ""))[:300]})
+    return found
 
 
-def review(sup, task, criteria: list[dict], pdir, files: list[str]) -> list[str]:
-    """Weak spots in the new tests (one line each), or []. Never raises."""
+def review(sup, task, criteria: list[dict], pdir, files: list[str]) -> list[dict]:
+    """Verdicts that need a rewrite (PROBLEMS only), from the free checks and the judge. Never raises."""
     m = mode()
     if m == "off" or not files:
         return []
@@ -60,12 +96,38 @@ def review(sup, task, criteria: list[dict], pdir, files: list[str]) -> list[str]
             texts[rel] = (pdir / rel).read_text(encoding="utf-8", errors="replace")
         except OSError:
             pass
-    found = []
-    for t in texts.values():
-        found += weak_patterns(t, criteria)
-    if m == "ai" and (task.part == "backend" or any(OPTIMISE.search(c.get("text", "")) for c in criteria)):
+    found = [{"file": rel, "test": "", "criterion": "", "verdict": "weak", "evidence": w}
+             for rel, t in texts.items() for w in weak_patterns(t, criteria)]
+    if m == "ai":
         try:
-            found += ai_review(sup, task, criteria, texts)
+            found += judge(sup, task, criteria, texts, pdir)
         except Exception as e:  # noqa: BLE001 - an optional check
-            sup.log.emit("notice", phase="build", task=task.id, what=f"test review skipped: {e}"[:200])
-    return list(dict.fromkeys(found))
+            sup.log.emit("notice", phase="build", task=task.id, what=f"test judge skipped: {e}"[:200])
+    out, seen = [], set()
+    for v in found:
+        k = (v["file"], v["test"], v["verdict"], v["evidence"])
+        if v["verdict"] in PROBLEMS and k not in seen:
+            seen.add(k)
+            out.append(v)
+    return out
+
+
+def line(v: dict) -> str:
+    return f"{v['file']}{' :: ' + v['test'] if v['test'] else ''} [{v['verdict']}] {v['evidence']}".strip()
+
+
+def feedback(verdicts: list[dict]) -> str:
+    """For the test writer: grouped by verdict, each group with one fixed instruction (no word-for-word demands)."""
+    parts = ["A judge checked your tests against the criteria, the API contract and the app. Rewrite ONLY these; keep "
+             "every other test as it is:"]
+    for kind in PROBLEMS:
+        group = [v for v in verdicts if v["verdict"] == kind]
+        if group:
+            parts.append(f"\n{kind} -> {INSTRUCT[kind]}:")
+            parts += [f"- {line(v)}" for v in group[:8]]
+    return "\n".join(parts)
+
+
+def count_tests(text: str) -> int:
+    return len(re.findall(r"^\s*(?:it|test)(?:\.\w+)?\(|^\s*(?:async\s+)?def test_|@Test\b|^func Test\w+\(",
+                          text or "", re.M))

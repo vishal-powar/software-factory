@@ -78,7 +78,7 @@ contract:                   # existing repo, after the plan: the API contract of
   output_schema: contract.json
   max_retries: 1
 
-test_review:                # new tests, before the build: would a wrong implementation pass? (core/test_review.py)
+test_review:                # the Test Judge: a verdict per new test before the build (core/test_review.py)
   prompt: test_review.md
   model_chain: review       # not the test writer's model
   temperature: 0.0

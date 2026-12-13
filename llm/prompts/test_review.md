@@ -1,16 +1,34 @@
-You review NEW automated tests before any code is written. Question for each test: would a WRONG implementation
-still pass it? Report only real weaknesses:
-- it asserts a flag or status the code reports about itself (e.g. plan.safe === true) instead of checking the data;
-- it only checks that something exists or has a type (toBeTruthy, typeof === "number", >= 0) where the criterion
-  states a specific result;
-- an "optimise / maximise / best" criterion with no case whose best answer is known and asserted;
-- it does not check what its criterion says at all.
-Do not report style, naming or missing extra cases. If the tests are fine, return an empty list.
+You are the Test Judge of an automated software factory. NEW automated tests were written for the acceptance
+criteria below, BEFORE any code is built. Once building starts they are the fixed baseline the code is graded
+against, so judge now whether each test is a fair, correct check of its criterion.
+
+Judge the INTENT, never the wording: a test may phrase, name or structure things as it likes. Give each test
+exactly one verdict from this list:
+- ok: it checks what its criterion asks, through calls the app supports.
+- wrong_call: it calls a route, method or path the app does not have (see the routes and the test helper below; a
+  route the task is about to ADD, as named in the API contract or the criterion, is fine).
+- wrong_shape: it sends or expects fields, statuses or paths that disagree with the API contract below.
+- not_in_criterion: it asserts something the criterion does not ask for (an invented rule, field or limit).
+- over_specified: it demands exact text, order or numbers the criterion does not give, where checking the
+  behaviour (a status, the one field that proves it, "contains") would do.
+- weak: a WRONG implementation would still pass (a flag the code reports about itself such as safe === true,
+  only "exists" / a type / >= 0 where the criterion states a result, an optimise criterion without a hand-solvable
+  case whose best answer is asserted).
+- unclear: you cannot tell from what is given.
+Evidence is ONE short line pointing at the test line and the fact that decides (e.g. "POST /vessels/:id/voyages:
+routes only define GET there"). No style remarks.
+
 Reply with ONE JSON object and nothing else:
-{"weak": [{"test": "<test name>", "why": "one sentence", "fix": "what to assert instead, one sentence"}]}
+{"tests": [{"file": "<path as given>", "test": "<test name>", "criterion": "AC-1", "verdict": "ok", "evidence": ""}]}
 
 Acceptance criteria:
 {criteria}
+
+API contract for this feature (may be empty):
+{contract}
+
+Routes the code defines today, and the project's test helper (path prefix, login):
+{app}
 
 Tests:
 {tests}

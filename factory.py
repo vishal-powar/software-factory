@@ -264,6 +264,10 @@ def cmd_doctor(args) -> int:
         detail = v or ("not found" if required else "not found (fine: optional)")
         if name.startswith("Docker") and not v:
             detail = "not found (fine: the app is checked locally instead)"
+        if name == "Aider" and v:
+            from agents.builder import AIDER_VERSION
+            if AIDER_VERSION not in v:
+                detail = f"{v} (expected {AIDER_VERSION}: uv tool install --force aider-chat=={AIDER_VERSION})"
         checks.append((name + ("" if required else " (optional)"), bool(v) or not required, detail))
     try:
         import pypdf

@@ -740,3 +740,32 @@ def test_run_end_stops_the_database(monkeypatch, tmp_path):
     monkeypatch.setattr(supervisor.Supervisor, "existing_repo", property(lambda self: True))
     sup._stop_database()
     assert stopped == [tmp_path]
+
+
+# ---------------------------------------------------------------- item 23: Aider pinned; its output parsed
+AIDER_OUT = """Aider v0.86.2
+Model: groq/openai/gpt-oss-120b with diff edit format
+Repo-map: using 256 tokens, auto refresh
+Tokens: 3.4k sent, 265 received.
+Applied edit to src/routes/voyages.ts
+Tokens: 2.1k sent, 1.0k cache hit, 300 received.
+"""
+
+
+def test_aider_output_parsing():
+    from agents import builder
+    assert builder._tokens(AIDER_OUT) == (5500, 565)
+    assert builder._tokens("Tokens: 12 sent, 3 received.") == (12, 3)
+    assert "Applied edit" in AIDER_OUT
+    tl = ("litellm.RateLimitError: RateLimitError: GroqException - Request too large for model `openai/gpt-oss-120b` "
+          "... on tokens per minute (TPM): Limit 8000, Requested 9512")
+    assert builder._too_large_line(tl)
+    assert not builder._too_large_line("litellm.RateLimitError: ... tokens per minute (TPM): Limit 8000, Used 7900")
+
+
+def test_setup_scripts_pin_the_parsed_aider_version():
+    from agents.builder import AIDER_VERSION
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    for f in ("setup.ps1", "setup.sh"):
+        assert f"aider-chat=={AIDER_VERSION}" in (root / f).read_text(encoding="utf-8")

@@ -82,9 +82,14 @@ def migration_hint(part_dir: Path, files: list[str]) -> tuple[str, str | None]:
     return "", None
 
 
+AIDER_VERSION = "0.86.2"     # the version whose output this module parses (setup.ps1/.sh pin it; doctor checks)
+
+
 def _tokens(text: str) -> tuple[int, int]:
+    """Sum of Aider's "Tokens: 3.4k sent, 265 received." lines (also "..., 1.2k cache hit, 300 received.")."""
     sent = recv = 0
-    for s, r in re.findall(r"Tokens:\s*([\d.,]+k?)\s*sent,\s*([\d.,]+k?)\s*received", text):
+    for s, r in re.findall(r"Tokens:\s*([\d.,]+k?)\s*sent,(?:\s*[\d.,]+k?\s*cache [a-z]+,)*\s*([\d.,]+k?)\s*received",
+                           text):
         sent += _num(s)
         recv += _num(r)
     return sent, recv

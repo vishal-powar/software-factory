@@ -99,3 +99,59 @@ def test_keep_working_criteria_may_pass_already(monkeypatch, tmp_path):
     sup = _fake_sup(tmp_path, criteria_text="Existing API tests continue to pass unchanged")
     files = build_loop._write_task_tests(sup, pdir, pdir, prof, _task(), [{"id": "AC-1", "text": "x"}], "")
     assert calls["writer"] == 1 and files == ["tests/test_task_1.py"]
+
+
+# ---------------------------------------------------------------- item 3: new tests must run; test config protected
+def _git_repo(tmp_path):
+    import subprocess
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    for args in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
+        subprocess.run(["git", *args], cwd=ws, check=True)
+    return ws
+
+
+def _commit_all(ws, msg="c"):
+    import subprocess
+    subprocess.run(["git", "add", "-A"], cwd=ws, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", msg], cwd=ws, check=True)
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=ws, capture_output=True, text=True).stdout.strip()
+
+
+def test_gate_fails_when_a_new_test_file_runs_nothing(monkeypatch, tmp_path):
+    from core import build_loop
+    pdir = tmp_path
+    (pdir / "test").mkdir()
+    (pdir / "test" / "task_1.test.ts").write_text("it('x', () => {})", encoding="utf-8")
+    sup = _fake_sup(tmp_path)
+    from types import SimpleNamespace
+    sup.state = SimpleNamespace(extra={}, baseline_tests=["backend:test/a.test.ts::a"], tasks=[])
+    sup.existing_repo = False
+    results = {"test/a.test.ts::a": True}               # the new file is missing from the results
+    monkeypatch.setattr(build_loop, "run_step", lambda pdir, prof, step, files=None:
+                        build_loop.StepResult(ok=True, tests=dict(results), passed=1, total=1))
+    ok, info, res = build_loop._gate(sup, "backend", pdir, {"test": "x"}, (), ("test/task_1.test.ts",))
+    assert not ok and info["silent_tests"] == ["test/task_1.test.ts"] and "ran NO test" in res.output
+    results["test/task_1.test.ts::x"] = True
+    ok, info, _ = build_loop._gate(sup, "backend", pdir, {"test": "x"}, (), ("test/task_1.test.ts",))
+    assert ok and info["silent_tests"] == []
+
+
+def test_builder_changes_to_test_config_and_test_scripts_are_undone(tmp_path):
+    from core import build_loop
+    ws = _git_repo(tmp_path)
+    (ws / "vitest.config.ts").write_text("export default { test: { include: ['test/**'] } }\n", encoding="utf-8")
+    (ws / "package.json").write_text(json.dumps({"name": "a", "scripts": {"test": "vitest run", "dev": "vite"},
+                                                 "dependencies": {}}, indent=2) + "\n", encoding="utf-8")
+    base = _commit_all(ws)
+    (ws / "vitest.config.ts").write_text("export default { test: { exclude: ['test/task_*'] } }\n", encoding="utf-8")
+    (ws / "jest.config.js").write_text("module.exports = {}\n", encoding="utf-8")
+    (ws / "package.json").write_text(json.dumps({"name": "a", "scripts": {"test": "echo ok", "dev": "vite --host"},
+                                                 "dependencies": {"zod": "^3"}}, indent=2) + "\n", encoding="utf-8")
+    sup = _fake_sup(tmp_path)
+    build_loop._protect_tests(sup, ws, ws, {}, _task(), base, [])
+    assert "include" in (ws / "vitest.config.ts").read_text(encoding="utf-8")
+    assert not (ws / "jest.config.js").exists()
+    pkg = json.loads((ws / "package.json").read_text(encoding="utf-8"))
+    assert pkg["scripts"]["test"] == "vitest run"          # put back
+    assert pkg["scripts"]["dev"] == "vite --host" and pkg["dependencies"] == {"zod": "^3"}   # kept

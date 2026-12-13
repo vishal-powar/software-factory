@@ -279,7 +279,10 @@ def _conventions(stack: str) -> str:
     return p.read_text(encoding="utf-8") if p.exists() else ""
 
 
-def _gate(sup, role: str, pdir: Path, prof: dict, updatable: tuple[str, ...] = ()) -> tuple[bool, dict, StepResult]:
+def _gate(sup, role: str, pdir: Path, prof: dict, updatable: tuple[str, ...] = (),
+          new_tests: tuple[str, ...] = ()) -> tuple[bool, dict, StepResult]:
+    """new_tests: the task's own new test files. Each must report results: a file that ran no test at all (switched
+    off by a config or script change, or never collected) fails the gate instead of passing it by silence."""
     run_step(pdir, prof, "fix")                      # deterministic auto-fixes cost no tokens
     lint, build, tests = run_step(pdir, prof, "lint"), run_step(pdir, prof, "build"), run_step(pdir, prof, "test")
     if not lint.ok and sup.existing_repo:
@@ -294,10 +297,12 @@ def _gate(sup, role: str, pdir: Path, prof: dict, updatable: tuple[str, ...] = (
     already = set((sup.state.extra.get("baseline_failing") or {}).get(role, []))
     failing = [t for t, ok in tests.tests.items() if not ok and t not in already and not is_retired(t, retired)]
     suite_ran = bool(tests.tests) or not prof.get("test") or bool(prof.get("empty_suite_ok"))
-    ok = lint.ok and build.ok and suite_ran and not regressions and not failing
+    silent = [] if prof.get("results") == "exit" or not prof.get("test") else \
+        [f for f in new_tests if (pdir / f).is_file() and not any(_test_in_file(t, f) for t in tests.tests)]
+    ok = lint.ok and build.ok and suite_ran and not regressions and not failing and not silent
     info = {"ok": ok, "passed": tests.passed, "total": tests.total, "failing": len(failing),
             "regressions": len(regressions), "lint_ok": lint.ok, "build_ok": build.ok, "suite_ran": suite_ran,
-            "failing_tests": failing[:20], "regressed_tests": regressions[:20]}
+            "failing_tests": failing[:20], "regressed_tests": regressions[:20], "silent_tests": silent}
     feedback = ""
     if not lint.ok:
         feedback += "Lint errors:\n" + lint.output[-1200:] + "\n\n"
@@ -308,6 +313,9 @@ def _gate(sup, role: str, pdir: Path, prof: dict, updatable: tuple[str, ...] = (
             t + ("   <- in a file you may update: if it checks the OLD behaviour the change replaced, update this "
                  "test to the new behaviour" if t.split("::", 1)[0].replace("\\", "/") in updatable else "")
             for t in regressions[:10]) + "\n\n"
+    if silent:
+        feedback += ("These new test files of the task ran NO test at all: " + ", ".join(silent) + ". They must run "
+                     "and pass. Never change the test configuration, the test scripts or which files are tested.\n\n")
     if failing or not suite_ran:
         feedback += failing_summary(tests.tests, tests.output)
     src = _failing_test_source(pdir, failing + regressions)
@@ -648,12 +656,64 @@ def _protect_tests(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, task_ba
         git._git(ws, "checkout", task_base, "--", str((pdir / tf).relative_to(ws)), check=False)
     allowed = {(Path(pdir) / f).resolve() for f in task.update_tests}
     changed = git._git(ws, "diff", "--name-only", task_base, check=False).splitlines()
+    changed += [f for f in git._git(ws, "ls-files", "--others", "--exclude-standard", check=False).splitlines()
+                if TEST_CONFIG.search(f) and f not in changed]          # a new config file can switch tests off too
     for rel in changed:
         if TEST_LIKE.search(rel) and (ws / rel).resolve() not in allowed:
             existed = git._git(ws, "ls-tree", "--name-only", task_base, "--", rel, check=False) != ""
             if existed:
                 git._git(ws, "checkout", task_base, "--", rel, check=False)
                 sup.log.emit("notice", phase="build", task=task.id, what=f"restored test file the builder changed: {rel}")
+        elif TEST_CONFIG.search(rel):
+            # the test setup decides which tests run: changing it can switch the task's new tests off unseen
+            existed = git._git(ws, "ls-tree", "--name-only", task_base, "--", rel, check=False) != ""
+            if existed:
+                git._git(ws, "checkout", task_base, "--", rel, check=False)
+            else:
+                (ws / rel).unlink(missing_ok=True)
+            sup.log.emit("notice", phase="build", task=task.id, what=f"restored test configuration the builder changed: {rel}")
+        elif Path(rel).name == "package.json" and _restore_test_fields(ws, rel, task_base):
+            sup.log.emit("notice", phase="build", task=task.id,
+                         what=f"restored the test scripts/settings in {rel} (other changes kept)")
+
+
+TEST_CONFIG = re.compile(r"(^|/)(vitest|jest|karma|playwright|cypress)\.config\.[cm]?[jt]s$|(^|/)jest\.setup\.[cm]?[jt]s$"
+                         r"|(^|/)(pytest\.ini|tox\.ini|phpunit\.xml(\.dist)?|\.mocharc\.\w+)$", re.I)
+PKG_TEST_FIELDS = ("jest", "vitest", "mocha")
+
+
+def _restore_test_fields(ws: Path, rel: str, base: str) -> bool:
+    """package.json: put back the "test*" scripts and the jest/vitest/mocha settings as they were at the task's start;
+    every other change (a dependency, another script) stays. Returns True when something was put back."""
+    import json as _json
+    old_text = git._git(ws, "show", f"{base}:{rel}", check=False)
+    try:
+        old, cur = _json.loads(old_text), _json.loads((ws / rel).read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return False
+    if not isinstance(old, dict) or not isinstance(cur, dict):
+        return False
+    changed = False
+    o_scripts, c_scripts = old.get("scripts") or {}, cur.get("scripts")
+    if isinstance(c_scripts, dict):
+        for k in set(o_scripts) | set(c_scripts):
+            if k.startswith(("test", "pretest", "posttest")) and o_scripts.get(k) != c_scripts.get(k):
+                if k in o_scripts:
+                    c_scripts[k] = o_scripts[k]
+                else:
+                    c_scripts.pop(k)
+                changed = True
+    for k in PKG_TEST_FIELDS:
+        if old.get(k) != cur.get(k):
+            if k in old:
+                cur[k] = old[k]
+            else:
+                cur.pop(k)
+            changed = True
+    if changed:
+        indent = 4 if '\n    "' in old_text[:200] else 2
+        (ws / rel).write_text(_json.dumps(cur, indent=indent, ensure_ascii=False) + "\n", encoding="utf-8")
+    return changed
 
 
 def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
@@ -738,7 +798,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
         task.status = "testing"
         sup.save()
         log.emit("station", phase="build", task=task.id, station="test", attempt=attempt)
-        ok, info, res = _gate(sup, role, pdir, prof, tuple(task.update_tests))
+        ok, info, res = _gate(sup, role, pdir, prof, tuple(task.update_tests), tuple(test_files))
         log.emit("test_result", phase="build", task=task.id, attempt=attempt, **info)
         if ok and not edits and not test_files:
             # final run fc61: no tests (dropped) and a builder that changed nothing passed on the old tests alone
@@ -777,7 +837,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
             doctored = True
             fixed = _test_doctor(sup, ws, pdir, prof, task, criteria, test_files, info, res.output, task_base)
             if fixed:
-                ok2, info2, res2 = _gate(sup, role, pdir, prof, tuple(task.update_tests))
+                ok2, info2, res2 = _gate(sup, role, pdir, prof, tuple(task.update_tests), tuple(test_files))
                 log.emit("test_result", phase="build", task=task.id, attempt=attempt, after="test doctor", **info2)
                 if ok2:
                     sha = git.commit(ws, f"feat: {task.title} (task {task.id})")

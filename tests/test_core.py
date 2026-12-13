@@ -157,7 +157,6 @@ def test_run_options_counted_as_input():
 
 
 def test_builder_success_detection_does_not_fall_back_after_applied_edit(monkeypatch, tmp_path):
-    import subprocess
     from agents import builder
     from core.events import EventLog
     monkeypatch.setenv("FACTORY_MOCK_LLM", "0")
@@ -165,10 +164,10 @@ def test_builder_success_detection_does_not_fall_back_after_applied_edit(monkeyp
     monkeypatch.setattr(builder.shutil, "which", lambda _: "aider")
     calls = []
 
-    def fake_run(cmd, **kw):
+    def fake_run(cmd, cwd, aider_env, timeout=600):
         calls.append(cmd[2])
-        return subprocess.CompletedProcess(cmd, 1, stdout="Applied edit to app/x.py\nTokens: 3.4k sent, 265 received.", stderr="")
-    monkeypatch.setattr(builder.subprocess, "run", fake_run)
+        return "Applied edit to app/x.py\nTokens: 3.4k sent, 265 received.", 1, False
+    monkeypatch.setattr(builder, "run_aider", fake_run)
     ok, out = builder.build_task(tmp_path, {"id": 1, "title": "t"}, [], "", None, [],
                                  log=EventLog(tmp_path, "r-x"), attempt=1)
     assert ok and len(calls) == 1          # exit code 1 but edits applied: no second model

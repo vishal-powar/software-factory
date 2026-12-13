@@ -125,6 +125,74 @@ def instruction(task: dict, criteria: list[dict], conventions: str, feedback: st
     return "\n".join(lines)
 
 
+# Groq answers a prompt bigger than the model's per-minute limit with "Request too large ... Limit 7000, Requested
+# 14254". Aider treats it as a rate limit and retries with doubling waits for ~70 s, but the same prompt can never
+# fit, so every retry is wasted (final run 12 Dec). A normal rate limit reads "Limit N, Used U, Requested M" and is
+# not matched: waiting can help there.
+TOO_LARGE = re.compile(r"Request too large|Limit (\d+), Requested (\d+)")
+
+
+def _too_large_line(line: str) -> bool:
+    m = TOO_LARGE.search(line)
+    if not m:
+        return False
+    return m.group(1) is None or int(m.group(2)) > int(m.group(1))
+
+
+def _kill_tree(p: subprocess.Popen) -> None:
+    """Stop Aider and anything it started (on Windows the aider.exe launcher runs a python child)."""
+    if p.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+    if p.poll() is None:
+        p.kill()
+
+
+def run_aider(cmd: list[str], cwd: Path, aider_env: dict, timeout: float = 600) -> tuple[str, int, bool]:
+    """Run Aider, reading its output as it comes. Returns (output, exit code, cut_short).
+
+    cut_short=True: the provider rejected the prompt as too large and we stopped Aider at once instead of letting
+    it retry; the rejection then costs about one request instead of ~70 s."""
+    import threading
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         text=True, encoding="utf-8", errors="replace", bufsize=1,
+                         env={**aider_env, "PYTHONUNBUFFERED": "1"})
+    lines: list[str] = []
+    hit = threading.Event()
+
+    def read() -> None:
+        for line in p.stdout:
+            lines.append(line)
+            if not hit.is_set() and _too_large_line(line):
+                hit.set()
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    deadline = time.monotonic() + timeout
+    timed_out = False
+    while p.poll() is None:
+        if hit.wait(0.2):
+            break
+        if time.monotonic() > deadline:
+            timed_out = True
+            break
+    cut = hit.is_set() and p.poll() is None
+    if cut or timed_out:
+        _kill_tree(p)
+    try:
+        p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+    reader.join(timeout=5)
+    out = "".join(lines)
+    if timed_out:
+        return out + f"\nAider timed out after {int(timeout)}s", -1, False
+    if cut:
+        out += "\n[factory] stopped Aider after the first 'request too large' rejection: the same prompt cannot fit\n"
+        return out, -1, True
+    return out, p.returncode, False
+
+
 def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: str, feedback: str | None,
                files: list[str], *, log: EventLog, attempt: int, existing_repo: bool = False,
                read_files: list[str] | None = None) -> tuple[bool, str]:
@@ -189,13 +257,7 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
             continue
         guards.pace(entry, est, guards.tpm_of(entry), log=log)
         t0 = time.monotonic()
-        try:
-            p = subprocess.run(cmd, cwd=part_dir, capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=600, env=aider_env, stdin=subprocess.DEVNULL)
-            out = (p.stdout or "") + (p.stderr or "")
-            code = p.returncode
-        except subprocess.TimeoutExpired:
-            out, code = "Aider timed out after 600s", -1
+        out, code, cut = run_aider(cmd, part_dir, aider_env, timeout=600)
         sent, recv = _tokens(out)
         guards.record(entry, sent + recv)
         from core.trail import save_prompt
@@ -221,7 +283,7 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         guards.note_too_large(entry, out, est)
         if i + 1 < len(chain):
             log.emit("fallback", phase="build", task=task["id"], role="builder", frm=entry, to=chain[i + 1],
-                     reason=last[-300:])
+                     reason=last[-300:], **({"fail_fast": True} if cut else {}))
     return False, last
 
 

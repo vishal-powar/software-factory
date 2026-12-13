@@ -246,6 +246,29 @@ def _check_tests(pdir: Path, prof: dict, files: list[str], task_files: list[str]
     return StepResult(ok=False, output=r.output, ran=True) if broken else None
 
 
+def _test_in_file(test_id: str, rel: str) -> bool:
+    return test_id.split("::", 1)[0].replace("\\", "/") == rel.replace("\\", "/")
+
+
+def _pre_build_results(pdir: Path, prof: dict, files: list[str]) -> dict[str, bool]:
+    """Per-test results of the new tests on the code as it is (before the build). {} when they cannot tell."""
+    if not files or not prof.get("test_one") or prof.get("results") == "exit":
+        return {}                                    # whole-suite pass/fail only: no per-test answer
+    r = run_step(pdir, prof, "test_one", files)
+    return {t: ok for t, ok in (r.tests or {}).items() if any(_test_in_file(t, f) for f in files)}
+
+
+def _passing_too_early(sup, task: st.Task, results: dict[str, bool]) -> list[str]:
+    """New tests that already pass before the build: they check nothing this task adds. Tests of criteria that only
+    say "what exists keeps working" are meant to pass already and are left alone."""
+    keep: set[str] = set()
+    try:
+        keep = keep_working_criteria(sup.read_json("requirements.json"), task.criteria)
+    except (OSError, ValueError):
+        pass
+    return [t for t, ok in results.items() if ok and not any(names_criterion(t, c) for c in keep)]
+
+
 def _criteria(sup, ids: list[str]) -> list[dict]:
     reqs = sup.read_json("requirements.json")
     return [c for c in reqs.get("criteria", []) if c["id"] in ids]
@@ -471,6 +494,26 @@ def _write_task_tests(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, crit
                               "@testing-library/jest-dom is not set up in this project")
             check = _check_tests(pdir, prof, test_files, task.files)
             if check is None or check.ok:
+                results = _pre_build_results(pdir, prof, test_files)
+                passing = _passing_too_early(sup, task, results)
+                if not passing:
+                    break
+                if t_try == 1:                   # a test that passes on the old code does not test this task
+                    feedback_t = ("These tests ALREADY PASS on the current code, before anything is built, so they do "
+                                  "not test this task. Rewrite them so they check what the task adds:\n- "
+                                  + "\n- ".join(passing[:8]))
+                    log.emit("guard", phase="build", task=task.id, guard="tests must fail first",
+                             what=f"{len(passing)} new test(s) pass before the build; sent back to the test writer")
+                    continue
+                # still passing after one rewrite: drop the files that test nothing new (every test in them passes)
+                dropped = [rel for rel in test_files
+                           if (mine := [ok for t, ok in results.items() if _test_in_file(t, rel)]) and all(mine)]
+                for rel in dropped:
+                    (pdir / rel).unlink(missing_ok=True)
+                    test_files.remove(rel)
+                log.emit("guard", phase="build", task=task.id, guard="tests must fail first",
+                         what=f"{len(passing)} test(s) still pass before the build; dropped file(s) that test "
+                              f"nothing new: {', '.join(dropped) or '-'}")
                 break
             feedback_t = check.output[-1500:]
             log.emit("edit_errors", phase="build", task=task.id,

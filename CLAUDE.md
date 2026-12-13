@@ -39,7 +39,7 @@ first, builds with Aider, checks every task with gates, and pushes each green ta
 ## Checks before every commit
 
 ```
-python -m pytest -q                                   # ~5 min, all must pass (138 at hand-over, 240+ on 14 Dec)
+python -m pytest -q                                   # ~5 min, all must pass (138 at hand-over, 236 on 14 Dec: 234 pass, 2 skipped)
 FACTORY_MOCK_LLM=1 python factory.py practice --mock  # 7/7 PASS, no tokens used
 ```
 

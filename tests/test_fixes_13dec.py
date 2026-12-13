@@ -273,3 +273,41 @@ def test_bad_calls_send_the_tests_back_once(monkeypatch, tmp_path):
     files = build_loop._write_task_tests(sup, pdir, pdir, prof, _task(), [{"id": "AC-1", "text": "x"}], "")
     assert calls["writer"] == 2 and "cannot work on the app" in calls["feedback"]
     assert files == ["tests/test_task_1.py"]        # second try: reported, not dropped
+
+
+# ---------------------------------------------------------------- item 9: a safer test doctor
+def test_all_unreachable():
+    from core import build_loop
+    info = {"failing_tests": ["t::a", "t::b"]}
+    assert build_loop._all_unreachable("AssertionError: expected 404 to be 201\nAssertionError: expected 404 to be 201", info)
+    assert not build_loop._all_unreachable("AssertionError: expected 404 to be 201\nexpected 3 to be 4", info)
+
+
+def _doctor_setup(monkeypatch, tmp_path, new_content, after_tests):
+    from core import build_loop
+    import agents.base as base
+    ws = _git_repo(tmp_path)
+    (ws / "test").mkdir()
+    (ws / "test" / "task_1.test.ts").write_text("OLD", encoding="utf-8")
+    base_sha = _commit_all(ws)
+    monkeypatch.setattr(base, "run_agent", lambda *a, **k: {"verdict": "test", "why": "w", "content": new_content})
+    monkeypatch.setattr(build_loop, "_check_tests", lambda *a, **k: None)
+    monkeypatch.setattr(build_loop, "_bad_calls", lambda p, t, f: ["bad"] if "OLD" in (p / f[0]).read_text() else [])
+    monkeypatch.setattr(build_loop, "run_step", lambda *a, **k: build_loop.StepResult(ok=True, tests=after_tests))
+    info = {"failing_tests": ["test/task_1.test.ts::a", "test/task_1.test.ts::b"]}
+    sup = _fake_sup(tmp_path)
+    ok = build_loop._test_doctor(sup, ws, ws, {"test_one": "x"}, _task(), [], ["test/task_1.test.ts"], info, "out",
+                                 base_sha)
+    return ok, (ws / "test" / "task_1.test.ts").read_text(encoding="utf-8"), sup
+
+
+def test_doctor_fix_is_kept_when_it_improves(monkeypatch, tmp_path):
+    ok, text, _ = _doctor_setup(monkeypatch, tmp_path, "NEW", {"test/task_1.test.ts::a": False})
+    assert ok and text == "NEW"
+
+
+def test_doctor_fix_is_rejected_when_nothing_improves(monkeypatch, tmp_path):
+    ok, text, sup = _doctor_setup(monkeypatch, tmp_path, "OLD still",
+                                  {"test/task_1.test.ts::a": False, "test/task_1.test.ts::b": False})
+    assert not ok and text == "OLD"
+    assert any("correction rejected" in d.get("what", "") for t, d in sup.log.events)

@@ -279,7 +279,7 @@ def _bad_calls(pdir: Path, task: st.Task, files: list[str]) -> list[str]:
         for rel in files:
             if (pdir / rel).is_file():
                 out += tc.call_problems((pdir / rel).read_text(encoding="utf-8", errors="replace"), pdir,
-                                        task.files, task.title, helpers)
+                                        list(getattr(task, "files", []) or []), str(getattr(task, "title", "")), helpers)
         return list(dict.fromkeys(out))
     except Exception:  # noqa: BLE001 - a check, never a reason to stop
         return []
@@ -623,8 +623,8 @@ def _related_tests(pdir: Path, task: st.Task, limit: int = 3000, sup=None, code_
              tc.tests_by_content(pdir, task.files, task.title, skip=shown, limit=limit)]
     if sup is not None:
         shared = set(task.files)
-        earlier = {t.id for t in sup.state.tasks if t.id != task.id and t.status in ("done", "unverified")
-                   and shared & set(t.files)}
+        # only tests that passed: a partial task's failing test is no example (fc61: task 2 copied a wrong route)
+        earlier = {t.id for t in sup.state.tasks if t.id != task.id and t.status == "done" and shared & set(t.files)}
         mine, used = [], 0
         for rel in list(task.update_tests) + [r for r in _factory_test_files(pdir)
                                               if any(re.search(rf"task_{i}\b|task_{i}[._]", Path(r).name)
@@ -894,7 +894,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
             feedback = res.output
         h, is_loop = guard.record_error(task.id, feedback)
         if (not doctored and edits and info["regressions"] == 0 and info["lint_ok"] and info["build_ok"]
-                and info.get("failing_tests") and (is_loop or attempt >= max_attempts)
+                and info.get("failing_tests") and (is_loop or attempt >= max_attempts or _all_unreachable(res.output, info))
                 and all(t.split("::")[0] in test_files for t in info["failing_tests"])):
             # guard "test doctor": only our NEW tests fail, again and again, and nothing else is wrong -> maybe
             # the test is wrong (rehearsal 12 Dec: search "pen" expected "Pencil" hidden; it contains "pen")
@@ -1089,6 +1089,14 @@ def _ask_human(sup, task: st.Task, info: dict, feedback: str | None) -> str | No
     return ans.strip()[:600]
 
 
+def _all_unreachable(output: str, info: dict) -> bool:
+    """Every failing new test got 404/401 back: the test cannot reach the app (wrong path, no token), so waiting for
+    more builder attempts is pointless; call the test doctor now."""
+    n = len(info.get("failing_tests") or [])
+    hits = len(re.findall(r"expected 40[14] to (?:be|equal)|40[14] (?:!=|does not equal)|assert 40[14] ==", output or ""))
+    return n > 0 and hits >= n
+
+
 def _test_doctor(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria: list[dict], test_files: list[str],
                  info: dict, output: str, task_base: str) -> bool:
     """One small call: is the failing new test itself wrong? If so, write the corrected test (only our own test
@@ -1101,10 +1109,17 @@ def _test_doctor(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria:
                if not TEST_LIKE.search(f)][:3]
     code = "\n".join(f"--- {f} ---\n" + (ws / f).read_text(encoding="utf-8", errors="replace")[:2500]
                      for f in changed if (ws / f).is_file())
+    from core import test_context as tc
+    tfiles, ttitle = list(getattr(task, "files", []) or []), str(getattr(task, "title", "") or "")
+    app = "\n\n".join(x for x in (_test_helpers(pdir, 2000), tc.route_index(pdir, tfiles, 1800),
+                                   tc.tests_by_content(pdir, tfiles, ttitle, limit=2000, max_files=1)) if x)
+    before_bad = len(_bad_calls(pdir, task, [file]))
+    before_fail = sum(1 for t in info.get("failing_tests") or [] if _test_in_file(t, file))
     try:
         out = run_agent("test_doctor", {"criteria": "\n".join(f"- {c['id']}: {c['text']}" for c in criteria),
                                         "path": file, "test": (pdir / file).read_text(encoding="utf-8")[:6000],
-                                        "failure": output[-1500:], "code": code[:6000] or "(no code changed)"},
+                                        "failure": output[-1500:], "code": code[:6000] or "(no code changed)",
+                                        "app": app or "(not available)"},
                         log=sup.log, phase="build", task=task.id)
     except Exception as e:  # noqa: BLE001 - the doctor is optional
         sup.log.emit("notice", phase="build", task=task.id, what=f"test doctor skipped: {e}"[:200])
@@ -1118,6 +1133,19 @@ def _test_doctor(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria:
     check = _check_tests(pdir, prof, [file])
     if check is not None and not check.ok:                # the corrected test does not even load: keep the old one
         git._git(ws, "checkout", "HEAD", "--", str((pdir / file).relative_to(ws)), check=False)
+        return False
+    # the fix must make things better, never just different (fc61: the doctor swapped a working route for one that
+    # does not exist, 2 failing before and after, and task 2 then copied that test)
+    after_bad = len(_bad_calls(pdir, task, [file]))
+    after = run_step(pdir, prof, "test_one", [file]) if prof.get("test_one") else None
+    after_fail = sum(1 for t, ok in (after.tests if after else {}).items() if not ok and _test_in_file(t, file))
+    better = after_bad < before_bad or (after is not None and after.tests and after_fail < before_fail)
+    unverifiable = after is None and after_bad == before_bad        # no way to run one test file: trust the check
+    if after_bad > before_bad or not (better or unverifiable):
+        git._git(ws, "checkout", "HEAD", "--", str((pdir / file).relative_to(ws)), check=False)
+        sup.log.emit("guard", phase="build", task=task.id, guard="test doctor",
+                     what=f"correction rejected: it did not improve the test (failing {before_fail} -> {after_fail}, "
+                          f"bad calls {before_bad} -> {after_bad}): {why}"[:400])
         return False
     rel = str((pdir / file).relative_to(ws))
     git._git(ws, "commit", "-q", "-m", f"test: corrected by the test doctor (task {task.id})", "--", rel, check=False)

@@ -36,6 +36,17 @@ def load_env() -> None:
             os.environ[name] = value
 
 
+def project_env(extra: dict | None = None) -> dict:
+    """Environment for the PROJECT's own commands (install, build, tests, its database): the factory's secrets left
+    out. Project code and its tests are partly written by models; they must not be able to read (or log, or send)
+    the factory's API keys and tokens. Names from the factory's .env and every *_KEY/_SECRET/_TOKEN/_PASSWORD are
+    dropped; the project reads its own settings from its own .env files. Aider (agents/builder.py) keeps the keys."""
+    drop = set(dotenv_values(ROOT / ".env")) if (ROOT / ".env").exists() else set()
+    env = {k: v for k, v in os.environ.items() if k not in drop and not k.upper().endswith(SECRET_SUFFIXES)}
+    env.update(extra or {})
+    return env
+
+
 def _secret_values() -> list[str]:
     values = []
     for name, value in os.environ.items():

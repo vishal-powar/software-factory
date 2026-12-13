@@ -99,8 +99,9 @@ def rule_checks(ws: Path, base: str, rules: list[dict] | None = None) -> list[di
             exe = str(chk.get("run", "")).split()[0] if chk.get("run") else ""
             if not exe or not shutil.which(exe):
                 continue                                           # tool not installed: skipped (logged by caller)
+            from core.settings import project_env
             p = subprocess.run(chk["run"], cwd=ws, shell=True, capture_output=True, text=True, timeout=180,
-                               check=False)
+                               check=False, env=project_env())
             if p.returncode != 0:
                 findings.append({"rule_id": r["id"], "severity": r.get("severity", "minor"), "file": "-",
                                  "line": 0, "issue": r["rule"], "code": (p.stdout + p.stderr)[-200:], "by": "rules"})

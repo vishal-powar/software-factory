@@ -17,6 +17,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from core.settings import project_env
+
 COMPOSE = ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml")
 # script names, in the order a repo usually expects them; the first group found wins
 SETUP = [("db:setup",), ("db:reset",), ("db:migrate", "db:seed"), ("migrate", "seed"), ("db:push", "db:seed")]
@@ -26,7 +28,7 @@ RESET = [("db:reset",), ("db:setup",), ("db:migrate", "db:seed"), ("migrate", "s
 def _run(cmd: str, cwd: Path, timeout: int = 300) -> tuple[bool, str]:
     try:
         p = subprocess.run(cmd, cwd=cwd, shell=True, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, env={**os.environ, "CI": "1", "NO_COLOR": "1"})
+                           errors="replace", timeout=timeout, env=project_env({"CI": "1", "NO_COLOR": "1"}))
         return p.returncode == 0, ((p.stdout or "") + (p.stderr or ""))[-1500:]
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, str(e)[-500:]

@@ -797,3 +797,19 @@ def test_model_check_skips_unusable_models(monkeypatch, tmp_path):
     assert not guards.exhausted("p:good") and not guards.exhausted("p:minute")
     ev = [d for t, d in sup.log.events if t == "model_check"][0]
     assert len(ev["unusable"]) == 2
+
+
+# ---------------------------------------------------------------- item 25: factory keys out of project commands
+def test_project_commands_do_not_see_factory_keys(monkeypatch, tmp_path):
+    import sys
+    from tools import runner
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_secret_value_123")
+    monkeypatch.setenv("GH_TOKEN", "ghp_secret_value_456")
+    monkeypatch.setenv("HARMLESS_SETTING", "kept")
+    env = __import__("core.settings", fromlist=["x"]).project_env({"PORT": "1"})
+    assert "GROQ_API_KEY" not in env and "GH_TOKEN" not in env
+    assert env["HARMLESS_SETTING"] == "kept" and env["PORT"] == "1" and "PATH" in env
+    prof = {"test": f'"{sys.executable}" -c "import os; print(os.environ.get(\'GROQ_API_KEY\', \'none\'))"',
+            "results": "exit"}
+    res = runner.run_step(tmp_path, prof, "test")
+    assert "gsk_" not in res.output and "none" in res.output

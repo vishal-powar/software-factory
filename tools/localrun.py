@@ -14,6 +14,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from core.settings import project_env
+
 import httpx
 
 from tools.docker import Health, free_port
@@ -54,9 +56,9 @@ def start_and_check(part_dir: Path, profile: dict, pid_file: Path, wait_s: int |
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     p = subprocess.Popen(cmd, cwd=part_dir, shell=True, stdout=log, stderr=subprocess.STDOUT,
                          creationflags=flags, start_new_session=(os.name != "nt"),
-                         env={**os.environ, "DATABASE_PATH": str(part_dir / "app.db"), "PORT": str(port),
-                              "BROWSER": "none", **{k: str(v) for k, v in (profile.get("env") or {}).items()},
-                              **({k: api_url for k in API_ENV} if api_url else {})})
+                         env=project_env({"DATABASE_PATH": str(part_dir / "app.db"), "PORT": str(port),
+                                          "BROWSER": "none", **{k: str(v) for k, v in (profile.get("env") or {}).items()},
+                                          **({k: api_url for k in API_ENV} if api_url else {})}))
     pid_file.write_text(str(p.pid), encoding="utf-8")
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:

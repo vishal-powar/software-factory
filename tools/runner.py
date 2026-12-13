@@ -19,7 +19,7 @@ from pathlib import Path
 
 import yaml
 
-from core.settings import path_setting
+from core.settings import path_setting, project_env
 from tools.junit import parse_junit
 
 TIMEOUTS = {"install": 900, "lint": 180, "test": 600, "test_one": 600, "build": 600}
@@ -115,9 +115,9 @@ def run_step(part_dir: Path, profile: dict, step: str, files: list[str] | None =
     try:
         p = subprocess.run(cmd, cwd=part_dir, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=TIMEOUTS.get(step, 300), shell=isinstance(cmd, str),
-                           env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "CI": "1",
-                                "NO_COLOR": "1", "FORCE_COLOR": "0",     # no colour codes: they waste tokens
-                                **{k: str(v) for k, v in (profile.get("env") or {}).items()}})
+                           env=project_env({"PYTHONDONTWRITEBYTECODE": "1", "CI": "1",
+                                            "NO_COLOR": "1", "FORCE_COLOR": "0",   # no colour codes: waste tokens
+                                            **{k: str(v) for k, v in (profile.get("env") or {}).items()}}))
         out, code = (p.stdout or "") + (p.stderr or ""), p.returncode
     except subprocess.TimeoutExpired as e:
         out, code = f"TIMEOUT after {e.timeout}s\n{e.stdout or ''}", -1

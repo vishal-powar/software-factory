@@ -813,3 +813,23 @@ def test_project_commands_do_not_see_factory_keys(monkeypatch, tmp_path):
             "results": "exit"}
     res = runner.run_step(tmp_path, prof, "test")
     assert "gsk_" not in res.output and "none" in res.output
+
+
+# ---------------------------------------------------------------- item 26: reinstall after a manifest change
+def test_reinstall_once_per_manifest_change(monkeypatch, tmp_path):
+    from core import build_loop
+    (tmp_path / "package.json").write_text('{"dependencies": {"zod": "^3"}}', encoding="utf-8")
+    runs = []
+    monkeypatch.setattr(build_loop, "run_step", lambda pdir, prof, step, *a: runs.append(step) or
+                        build_loop.StepResult(ok=True, output=""))
+    sup = _fake_sup(tmp_path)
+    prof = {"install": "pnpm install"}
+    assert build_loop._reinstall_if_needed(sup, "backend", tmp_path, tmp_path, prof, ["src/a.ts"], 1) is None
+    assert runs == []                                                   # no manifest: no install
+    build_loop._reinstall_if_needed(sup, "backend", tmp_path, tmp_path, prof, ["package.json"], 1)
+    build_loop._reinstall_if_needed(sup, "backend", tmp_path, tmp_path, prof, ["package.json"], 1)
+    assert runs == ["install"]                                          # the same content: once
+    (tmp_path / "package.json").write_text('{"dependencies": {"zod": "^3", "nope-pkg": "9"}}', encoding="utf-8")
+    monkeypatch.setattr(build_loop, "run_step", lambda *a: build_loop.StepResult(ok=False, output="404 nope-pkg"))
+    fb = build_loop._reinstall_if_needed(sup, "backend", tmp_path, tmp_path, prof, ["package.json"], 1)
+    assert fb and "install FAILED" in fb and "nope-pkg" in fb

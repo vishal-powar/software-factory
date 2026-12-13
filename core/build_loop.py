@@ -892,6 +892,9 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
             log.emit("edit_errors", phase="build", task=task.id, attempt=attempt, errors=[out[-400:]])
         _protect_tests(sup, ws, pdir, prof, task, task_base, test_files)
         edits = _source_edits(ws, task_base)
+        reinstall = _reinstall_if_needed(sup, role, ws, pdir, prof, edits, task.id)
+        if reinstall:                       # the new dependency did not install: the gate would only show its effect
+            feedback = reinstall
         no_edit = not ran and not edits
         if no_edit:
             # Aider failed (timeout, reply cut off) and wrote nothing: testing the untouched code would only feed the
@@ -1212,6 +1215,35 @@ def _test_doctor(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria:
     git._git(ws, "commit", "-q", "-m", f"test: corrected by the test doctor (task {task.id})", "--", rel, check=False)
     sup.log.emit("guard", phase="build", task=task.id, guard="test doctor", what=f"corrected the test {file}: {why}")
     return True
+
+
+MANIFESTS = re.compile(r"(^|/)(package\.json|pnpm-lock\.yaml|package-lock\.json|yarn\.lock|requirements[^/]*\.txt|"
+                       r"pyproject\.toml|poetry\.lock|uv\.lock|pom\.xml|build\.gradle(\.kts)?|go\.mod|go\.sum|"
+                       r"[^/]+\.csproj|Gemfile(\.lock)?|composer\.json)$")
+
+
+def _reinstall_if_needed(sup, role: str, ws: Path, pdir: Path, prof: dict, edits, task_id) -> str | None:
+    """The builder changed a dependency manifest (a new package): run the part's install again, once per distinct
+    manifest content, so the gate tests the code with the dependency present. Returns feedback when the install
+    failed, else None. (Install only ran at scaffold time; a new import then failed as "module not found".)"""
+    changed = [f for f in edits if MANIFESTS.search(f.replace("\\", "/"))]
+    if not changed or not prof.get("install"):
+        return None
+    import hashlib
+    sig = hashlib.sha1("".join((ws / f).read_text(encoding="utf-8", errors="replace") if (ws / f).is_file() else ""
+                               for f in sorted(changed)).encode()).hexdigest()
+    seen = sup.state.extra.setdefault("manifest_sig", {})
+    if seen.get(role) == sig:
+        return None
+    res = run_step(pdir, prof, "install")
+    seen[role] = sig
+    sup.log.emit("guard", phase="build", task=task_id, guard="reinstall",
+                 what=f"dependency manifest changed ({', '.join(changed)}): install "
+                      + ("ok" if res.ok else "FAILED"))
+    if res.ok:
+        return None
+    return ("You changed the dependencies (" + ", ".join(changed) + ") and the install FAILED. Use a package and "
+            "version that exist, or do it without a new dependency:\n" + res.output[-1200:])
 
 
 def _fixer_feedback(sup, task, pdir: Path, feedback: str, edits) -> str | None:

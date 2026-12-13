@@ -836,6 +836,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
     no_edit = False
     task_cap = config("factory")["budgets"].get("task_tokens", 0)
     attempt, info = 0, {}
+    best = None                             # (snapshot sha, task_base it was made on, gate info)
     while attempt < max_attempts:
         attempt += 1
         sup.check_control()
@@ -974,13 +975,24 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
         if over:      # keep this attempt's code: it may still be committed as partial below
             log.emit("budget", phase="build", task=task.id,
                      what=f"task token cap reached ({spent} of {task_cap}); no more attempts")
+        if edits and _partial_ok(info) and (best is None or best[1] != task_base
+                                            or info.get("failing", 0) < best[2].get("failing", 0)):
+            best = (_snapshot(ws, task_base), task_base, dict(info))     # the best attempt so far (run fc61: 32/34)
         if attempt < max_attempts and not (is_loop or over):
             git.revert_to(ws, task_base)
             log.emit("revert", phase="build", task=task.id, sha=task_base)
         if is_loop or over:
             break
 
-    # ---- out of attempts
+    # ---- out of attempts: keep the best attempt when the last one is worse (or broke something)
+    if best and best[0] and best[1] == task_base and (no_edit or not _partial_ok(info)
+                                                      or info.get("failing", 0) > best[2].get("failing", 0)):
+        git.revert_to(ws, task_base)
+        git._git(ws, "read-tree", "-m", "-u", task_base, best[0])
+        log.emit("guard", phase="build", task=task.id, guard="best attempt",
+                 what=f"kept the best attempt ({best[2].get('failing')} new test(s) failing) instead of the last one "
+                      f"({'no edit' if no_edit else str(info.get('failing')) + ' failing'})")
+        info, no_edit = best[2], False
     if no_edit:                                     # the last attempt wrote nothing: there is no code to keep
         git.revert_to(ws, sup.state.green_sha or task_base)
         task.status = "stuck"
@@ -1181,6 +1193,25 @@ def _test_doctor(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria:
     git._git(ws, "commit", "-q", "-m", f"test: corrected by the test doctor (task {task.id})", "--", rel, check=False)
     sup.log.emit("guard", phase="build", task=task.id, guard="test doctor", what=f"corrected the test {file}: {why}")
     return True
+
+
+def _partial_ok(info: dict) -> bool:
+    """Gate result that could be delivered as partial: nothing broken, only new tests failing."""
+    return bool(info) and info.get("regressions", 1) == 0 and info.get("lint_ok") and info.get("build_ok") \
+        and info.get("suite_ran") and not info.get("no_change")
+
+
+def _snapshot(ws: Path, base: str) -> str | None:
+    """Save the working tree as a commit object (HEAD, branch and files untouched); kept by a ref until reused."""
+    try:
+        git._git(ws, "add", "-A")
+        tree = git._git(ws, "write-tree")
+        sha = git._git(ws, "commit-tree", tree, "-p", base, "-m", "factory: best attempt so far")
+        git._git(ws, "update-ref", "refs/factory/best-attempt", sha)
+        git._git(ws, "reset", "-q")
+        return sha
+    except Exception:  # noqa: BLE001 - a snapshot is a bonus
+        return None
 
 
 _GATE_S = 90.0          # time kept after the builder for the gate (tests, lint, build) of the same attempt

@@ -609,3 +609,30 @@ def test_resume_resets_the_workspace_to_green(tmp_path):
     sup._resume_workspace()
     assert (ws / "a.txt").read_text(encoding="utf-8") == "green" and not (ws / "new.txt").exists()
     assert [t.status for t in sup.state.tasks] == ["waiting", "done"]
+
+
+# ---------------------------------------------------------------- item 18: keep the best attempt
+def test_snapshot_and_restore_the_best_attempt(tmp_path):
+    from core import build_loop
+    from tools import git
+    ws = _git_repo(tmp_path)
+    (ws / "a.txt").write_text("base", encoding="utf-8")
+    (ws / "old.txt").write_text("x", encoding="utf-8")
+    base = _commit_all(ws)
+    (ws / "a.txt").write_text("best", encoding="utf-8")
+    (ws / "new.txt").write_text("n", encoding="utf-8")
+    (ws / "old.txt").unlink()
+    snap = build_loop._snapshot(ws, base)
+    assert snap and git.head(ws) == base and (ws / "a.txt").read_text(encoding="utf-8") == "best"
+    git.revert_to(ws, base)                                   # a later, worse attempt starts from the task base
+    (ws / "a.txt").write_text("worse", encoding="utf-8")
+    git.revert_to(ws, base)
+    git._git(ws, "read-tree", "-m", "-u", base, snap)
+    assert (ws / "a.txt").read_text(encoding="utf-8") == "best"
+    assert (ws / "new.txt").exists() and not (ws / "old.txt").exists()
+
+
+def test_partial_ok():
+    from core.build_loop import _partial_ok
+    good = {"regressions": 0, "lint_ok": True, "build_ok": True, "suite_ran": True, "failing": 2}
+    assert _partial_ok(good) and not _partial_ok({**good, "regressions": 1}) and not _partial_ok({})

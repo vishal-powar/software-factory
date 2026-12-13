@@ -44,6 +44,43 @@ def part_info(sup, role: str, stack: str) -> tuple[Path, dict]:
     return ws / role, load_profile(stack)
 
 
+# ---------------------------------------------------------------- toolchain
+STEPS_CHECKED = ("install", "build", "test", "lint")
+SHELL_WORDS = {"cd", "set", "export", "env", "call", "echo", "if", "exit", "true", "false", "rm", "mkdir", "cp", "mv"}
+
+
+def _tool_of(cmd) -> str | None:
+    """The program a profile command starts ("pnpm --filter api test" -> "pnpm"); None for shell built-ins."""
+    if isinstance(cmd, list):
+        cmd = " ".join(str(c) for c in cmd)
+    if not cmd:
+        return None
+    for part in re.split(r"&&|\|\||;|\|", str(cmd)):
+        words = [w for w in part.strip().split() if "=" not in w.split("/")[0] or w.startswith("-")]
+        if words and words[0].strip('"') not in SHELL_WORDS:
+            return words[0].strip('"').strip("'")
+    return None
+
+
+def toolchain_missing(sup, ws: Path) -> list[str]:
+    """Programs the parts' install/build/test/lint commands start that are not on PATH (and Docker when the repo
+    runs its database in Docker Compose). One line each, naming who needs it. Checked before any install, so a
+    missing pnpm or JDK shows as itself instead of as a failed install or a broken baseline."""
+    import shutil
+    need: dict[str, list[str]] = {}
+    for role in list(sup.state.extra.get("parts") or {}):
+        _, prof = part_info(sup, role, "existing")
+        for step in STEPS_CHECKED:
+            tool = _tool_of(prof.get(step))
+            if tool and not Path(tool).is_absolute() and not tool.startswith((".", "$", "%")):
+                need.setdefault(tool, []).append(f"{role} {step}")
+    from core import database
+    if database.compose_file(ws):
+        need.setdefault("docker", []).append("the database (Docker Compose)")
+    return [f"{tool} (needed by {', '.join(dict.fromkeys(who))})" for tool, who in need.items()
+            if not shutil.which(tool)]
+
+
 # ---------------------------------------------------------------- scaffold
 def scaffold_existing(sup) -> None:
     """Existing repo: install each part and record the baseline. Our gate must be fair on code we did not write:
@@ -52,6 +89,9 @@ def scaffold_existing(sup) -> None:
     profiles = sup.state.extra["profiles"]
     # install every part first, then the database (its migrate/seed scripts need the installed packages), then
     # the baseline: API tests need the database (contest stack: PostgreSQL in Docker Compose)
+    missing = toolchain_missing(sup, ws)
+    if missing:
+        sup.log.emit("error", phase="scaffold", error="tools this repo needs are not installed: " + "; ".join(missing))
     installed = {}
     for role in list(sup.state.extra["parts"]):
         pdir, prof = part_info(sup, role, "existing")

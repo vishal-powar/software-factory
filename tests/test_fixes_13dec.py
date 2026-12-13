@@ -833,3 +833,30 @@ def test_reinstall_once_per_manifest_change(monkeypatch, tmp_path):
     monkeypatch.setattr(build_loop, "run_step", lambda *a: build_loop.StepResult(ok=False, output="404 nope-pkg"))
     fb = build_loop._reinstall_if_needed(sup, "backend", tmp_path, tmp_path, prof, ["package.json"], 1)
     assert fb and "install FAILED" in fb and "nope-pkg" in fb
+
+
+# ---------------------------------------------------------------- item 27: toolchain check before the run
+def test_tool_of_finds_the_program():
+    from core.build_loop import _tool_of
+    assert _tool_of("pnpm --filter api test") == "pnpm"
+    assert _tool_of("cd api && mvn -q test") == "mvn"
+    assert _tool_of(["go", "test", "./..."]) == "go"
+    assert _tool_of("CI=1 npx vitest run") == "npx"
+    assert _tool_of("") is None
+
+
+def test_toolchain_missing_names_who_needs_it(monkeypatch, tmp_path):
+    import shutil
+    from types import SimpleNamespace
+    from core import build_loop
+    (tmp_path / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    sup = SimpleNamespace(run_id="r-test", state=SimpleNamespace(extra={
+        "workspace": str(tmp_path), "parts": {"backend": "existing", "frontend": "existing"},
+        "part_dirs": {"backend": "api", "frontend": "web"},
+        "profiles": {"backend": {"install": "pnpm install", "test": "pnpm test", "build": "tsc -p ."},
+                     "frontend": {"install": "pnpm install", "test": "mvn test"}}}))
+    have = {"tsc", "mvn"}
+    monkeypatch.setattr(shutil, "which", lambda t: f"/bin/{t}" if t in have else None)
+    missing = build_loop.toolchain_missing(sup, tmp_path)
+    assert missing == ["pnpm (needed by backend install, backend test, frontend install)",
+                       "docker (needed by the database (Docker Compose))"]

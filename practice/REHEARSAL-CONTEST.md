@@ -33,7 +33,7 @@ pnpm typecheck; pnpm test; pnpm build      # API 8 tests, web 2 tests, all green
 ## 2. Configure the factory as on the day
 
 In `config/contest.yaml`: `factory.delivery.target_branch: main`, free/open-weight models only, a different
-first model in the review chain, and the Floor URL/token if you have the practice server. `GITHUB_TOKEN` in `.env`.
+first model in the review chain. `GITHUB_TOKEN` in `.env`. (Factory Floor reporting was removed after the contest.)
 
 ## 3. Run
 

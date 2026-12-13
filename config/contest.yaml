@@ -1,5 +1,5 @@
 # Contest day (12 Dec). Merged ON TOP of factory.yaml, agents.yaml and models.yaml. No keys here: GROQ_API_KEY, GROQ_API_KEY_2, GROQ_API_KEY_3,
-# GITHUB_TOKEN, FLOOR_URL and FLOOR_TOKEN live in .env.
+# GITHUB_TOKEN live in .env.
 #
 # The judges' shared model ("event" provider) was only for the contest day and is gone: chains use free tiers only.
 

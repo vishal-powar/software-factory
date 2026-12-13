@@ -34,7 +34,6 @@ Fill in `.env` (it is never committed, and every secret is masked in the logs):
 | `GROQ_API_KEY`, `OPENROUTER_API_KEY` | the models (free tiers) |
 | `GITHUB_TOKEN` (optional) | clone/push a private repo and read its issues; without it the factory uses `gh auth token` |
 | `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL` | the name on the factory's commits |
-| `FLOOR_URL`, `FLOOR_TOKEN` (optional) | send live progress to a Factory Floor screen: `http://SERVER:8787` (or the full `/v1/events` URL) and the team token |
 
 Private npm registry tokens go only in your user `~/.npmrc`, never in `.env` or a project.
 
@@ -93,10 +92,6 @@ In a terminal you can follow the same thing with `python factory.py status` (lat
   the factory comments on the issue when it starts and when it is done.
 - **Pause / Stop** on the control screen. A stopped or crashed run continues with
   `python factory.py resume <run-id>`.
-- **Factory Floor:** with `FLOOR_URL` set, the factory sends its stages (`pipeline`) at the start, a heartbeat
-  every minute (stage, status, what it is doing, tasks done, tests, human interventions, tokens per model), an
-  extra message at once when the stage or status changes or a person steps in, and `done` at the end, also after
-  a crash or stop.
 
 ## 4. Commands
 

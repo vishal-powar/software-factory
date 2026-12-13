@@ -14,9 +14,9 @@ def _run(monkeypatch, addons):
     return started
 
 
-def test_both_addons_start_by_default(monkeypatch):
-    assert _run(monkeypatch, {}) == [("rd",), ("rd", "r")]
+def test_the_issues_addon_starts_by_default(monkeypatch):
+    assert _run(monkeypatch, {}) == [("rd", "r")]          # the Factory Floor reporter was removed (14 Dec)
 
 
 def test_issues_can_be_switched_off(monkeypatch):
-    assert _run(monkeypatch, {"issues": False}) == [("rd",)]
+    assert _run(monkeypatch, {"issues": False}) == []

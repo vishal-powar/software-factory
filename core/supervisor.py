@@ -303,10 +303,11 @@ class Supervisor:
             (self.rd / "heartbeat").unlink(missing_ok=True)
 
     def _start_addons(self, stop: threading.Event) -> None:
-        """Optional add-ons in their own modules (built separately): the Factory Floor reporter and the GitHub
-        issues poller. Each is started if present and never allowed to break the run."""
+        """Optional add-ons in their own modules (built separately): the GitHub issues poller. Each is started if
+        present and never allowed to break the run. (The Factory Floor reporter was removed after the contest; it
+        is kept outside the repo with instructions to add it back.)"""
         addons = config("factory").get("addons") or {}
-        for mod, args in (("core.floor_reporter", (self.rd,)), ("core.issues", (self.rd, self.state.extra.get("repo")))):
+        for mod, args in (("core.issues", (self.rd, self.state.extra.get("repo"))),):
             if addons.get(mod.split(".")[-1], True) is False:       # e.g. addons: {issues: false}
                 continue
             try:

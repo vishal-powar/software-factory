@@ -1,0 +1,1 @@
+{"type": "object", "required": ["direction", "screens"], "properties": {"direction": {"type": "string"}, "density": {"type": "string"}, "navigation": {"type": "string"}, "screens": {"type": "array"}, "details": {"type": "array"}}}

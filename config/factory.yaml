@@ -41,6 +41,8 @@ quality:                  # gates reported in the scorecard; see docs/handbook/0
   block_on_rule_severity: blocker
   ui_base_styles: auto    # "auto": a frontend with no styling of its own gets a neutral base stylesheet
                           # (core/ui_polish.py, 0 tokens); "off": never. Apps with their own design are never touched
+  design_step: true       # plan with frontend tasks: one call writes docs/design.md (direction, screens, layout), given to
+                          # every frontend builder call with the polish bar (core/design.py)
   ui_library: factory     # new frontends: factory (the Factory UI design system) | tailwind | bootstrap (both on top of
                           # Factory UI) | shadcn (React only). Set up by code at scaffold; falls back to factory if it fails
   review:                 # the Reviewer (core/review.py, rules in standards/rules.yaml)

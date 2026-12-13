@@ -16,7 +16,7 @@ from core.settings import mask
 
 STAGES = ["intake", "requirements", "architecture", "scaffold", "plan", "build", "integration", "deliver"]
 DOCS = ("spec.md", "docs/requirements.md", "docs/plan.md", "docs/changes.md", "docs/review.md", "docs/SUMMARY.md",
-        "docs/repo.md", "metrics.json", "status.md")
+        "docs/repo.md", "docs/design.md", "docs/contract.md", "metrics.json", "status.md", "ui_check.json")
 README_MARK = "<!-- software-factory -->"
 
 
@@ -120,6 +120,7 @@ def factory_md(sup) -> str:
                          + (f" ({task.stuck_reason})" if getattr(task, "stuck_reason", None) else ""))
     lines += stuck or ["- No task got stuck."]
     lines += tests_section(sup, ev)
+    lines += look_section(sup, ev)
     hi = m.get("human_interventions", 0)
     people = [f"- {e.get('ts', '')[11:19]} {e.get('type')}: {str(_d(e).get('text') or _d(e).get('what') or _d(e).get('answer') or '')[:200]}"
               for e in ev if e.get("type") in ("human", "answer", "stop", "restart", "resume")]
@@ -133,6 +134,31 @@ def factory_md(sup) -> str:
 
 
 TEST_GUARDS = ("test judge", "test doctor", "end-of-run test check", "tests parked", "known failing")
+
+
+def look_section(sup, ev: list[dict]) -> list[str]:
+    """How the frontend was made to look finished: UI library, design brief, and what the UI checks found."""
+    lib = sup.state.extra.get("ui_library")
+    brief = (Path(sup.rd) / "docs" / "design.md").exists()
+    checks = [_d(e) for e in ev if e.get("type") == "ui_check"]
+    if not (lib or brief or checks):
+        return []
+    lines = ["", "## Look and feel", ""]
+    if lib:
+        lines.append(f"- UI library: **{lib}** (set up by code at scaffold; `standards/design-system/`).")
+    if brief:
+        lines.append("- Design brief written after the plan and given to every frontend task: "
+                     "[`factory-logs/design.md`](factory-logs/design.md).")
+    for c in checks[-1:]:
+        found = c.get("problems") or []
+        lines.append(f"- UI checks (static{' + browser at 1280px and 360px' if c.get('browser') else ''}): "
+                     + ("no problems found." if not found else f"{len(found)} to look at:"))
+        lines += [f"  - {p}" for p in found[:10]]
+        if not c.get("browser") and c.get("why"):
+            lines.append(f"  - browser check not run: {c['why']}")
+        elif c.get("browser"):
+            lines.append("  - screenshots: `factory-logs/screenshots/ui-desktop.png`, `ui-phone.png`")
+    return lines
 
 
 def tests_section(sup, ev: list[dict]) -> list[str]:

@@ -975,6 +975,11 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
         files = task.files + test_files + [f for f in task.update_tests if (pdir / f).exists()]
         read = []
         conv_call = conventions
+        if role == "frontend":                      # builder only: the design brief + polish bar (core/design.py)
+            from core import design
+            look = design.text_for(sup.rd)
+            if look:
+                conv_call = (conv_call + "\n\n" + look).strip()
         if sup.existing_repo and role == "frontend":    # the project's UI library's own docs for agents, if shipped
             from core import ui_libs
             libs = ui_libs.find(pdir)
@@ -1570,6 +1575,23 @@ def _reserve_s() -> float:
 
 
 # ---------------------------------------------------------------- integration
+def _ui_check(sup, pdir: Path, url: str | None) -> None:
+    """Look-and-feel checks of the delivered frontend (core/ui_checks.py): reported in the trail, never a failure.
+    Existing repos: only the files this run changed."""
+    try:
+        from core import ui_checks
+        files = None
+        base = sup.state.extra.get("base_sha")
+        if sup.existing_repo and base:
+            ws = Path(sup.state.extra["workspace"])
+            rel = pdir.resolve().relative_to(ws.resolve()).as_posix() if pdir.resolve() != ws.resolve() else ""
+            out = git._git(ws, "diff", "--name-only", base, "HEAD", check=False) or ""
+            files = [f[len(rel) + 1:] if rel else f for f in out.split() if not rel or f.startswith(rel + "/")]
+        ui_checks.run(sup, pdir, url, files)
+    except Exception as e:  # noqa: BLE001 - a report, never a failure
+        sup.log.emit("notice", phase="integration", what=f"UI check skipped: {e}"[:300])
+
+
 def integration(sup) -> None:
     parts: dict = sup.state.extra.get("parts", {})
     bp = sup.blueprint()
@@ -1639,6 +1661,8 @@ def integration(sup) -> None:
             started.append(lambda pid=sup.rd / f"app_{role}.pid": localrun.stop(pid))
             if h.ok and role != "frontend":
                 api_url = api_url or h.url
+            if role == "frontend":
+                _ui_check(sup, pdir, h.url if h.ok else None)
             sup.log.emit("health", phase="integration", part=role, ok=h.ok, url=h.url, image=h.image,
                          reason=(h.reason or "") + (" (checked locally: no Dockerfile or no Docker)" if h.ok else ""),
                          logs=h.logs[-1500:])

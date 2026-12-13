@@ -64,6 +64,8 @@ def fields() -> list[dict]:
          "choices": ["factory", "tailwind", "bootstrap", "shadcn"],
          "hint": "factory = the Factory UI design system; tailwind/bootstrap add that library on top; shadcn = "
                  "shadcn/ui + Tailwind (React only). Existing apps keep their own look."},
+        {"path": "factory.quality.design_step", "label": "Design brief for frontends", "type": "bool",
+         "hint": "One call after the plan writes the look, screens and layout; every frontend builder call follows it."},
         {"path": "factory.quality.review.rules", "label": "Rule checks (code standards)", "type": "bool",
          "hint": "Free checks from standards/rules.yaml on every passing attempt."},
         {"path": "factory.quality.review.ai", "label": "AI review", "type": "choice",

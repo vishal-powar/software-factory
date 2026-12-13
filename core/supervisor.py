@@ -595,6 +595,8 @@ class Supervisor:
         guards.route_criteria(self)
         from core import contract
         contract.make(self)                      # existing repo: the new endpoints' API, decided once (core/contract.py)
+        from core import design
+        design.make(self)                        # frontend tasks: the design brief, written once (core/design.py)
         tasks = self.state.tasks
         self.doc("plan.json", json.dumps({"tasks": [t.model_dump() for t in tasks]}, indent=2), "plan")
         self.doc("plan.md", planning.plan_md({"tasks": [t.model_dump() for t in tasks]}), "plan")

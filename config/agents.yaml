@@ -69,3 +69,10 @@ test_doctor:                # when one new test keeps failing: is the TEST wrong
   temperature: 0.0
   output_schema: test_doctor.json
   max_retries: 1
+
+contract:                   # existing repo, after the plan: the API contract of new endpoints (core/contract.py)
+  prompt: contract.md
+  model_chain: planner
+  temperature: 0.1
+  output_schema: contract.json
+  max_retries: 1

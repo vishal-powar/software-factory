@@ -798,6 +798,12 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
         conventions = _conventions(stack)
 
     criteria = _criteria(sup, task.criteria)
+    from core import contract
+    api = contract.text_for(sup.rd)
+    if api:                                  # every part follows the same API (core/contract.py)
+        conventions = (conventions + "\n\n" + api).strip()
+        if role == "backend":
+            criteria = contract.api_criteria(sup.rd, criteria)
     before_tests = git.head(ws)
     test_files = _write_task_tests(sup, ws, pdir, prof, task, criteria, conventions)
     task_base = git.head(ws)

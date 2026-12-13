@@ -311,3 +311,50 @@ def test_doctor_fix_is_rejected_when_nothing_improves(monkeypatch, tmp_path):
                                   {"test/task_1.test.ts::a": False, "test/task_1.test.ts::b": False})
     assert not ok and text == "OLD"
     assert any("correction rejected" in d.get("what", "") for t, d in sup.log.events)
+
+
+# ---------------------------------------------------------------- item 10: API contract step
+def test_contract_is_made_saved_and_used(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from core import contract, state as st
+    import agents.base as base
+    d = _mini_api(tmp_path)
+    sup = _fake_sup(tmp_path, criteria_text="Clicking Generate plan creates a plan")
+    sup.existing_repo = True
+    sup.state = SimpleNamespace(tasks=[st.Task(id=1, title="Plan endpoint", criteria=["AC-1"],
+                                               files=["src/routes/voyages.ts"], part="backend")],
+                                extra={"profiles": {"backend": {}}, "part_dirs": {"backend": "."},
+                                       "workspace": str(d)})
+    sup.repo_context = lambda: "ctx"
+    sup.run_id = "r-test"
+    sup.doc = lambda name, text, phase: (sup.rd / "docs" / name).write_text(text, encoding="utf-8")
+    seen = {}
+    monkeypatch.setattr(base, "run_agent", lambda name, v, **k: seen.update(v) or {
+        "endpoints": [{"task": 1, "method": "POST", "path": "/voyages/:id/auto-plan", "request": "{orderIds}",
+                       "response": "200 {plan}"}],
+        "api_criteria": {"AC-1": "POST /voyages/:id/auto-plan returns 200 with a plan"}})
+    c = contract.make(sup)
+    assert c, sup.log.events
+    assert c["endpoints"][0]["path"] == "/voyages/:id/auto-plan" and "POST /voyages" in seen["routes"]
+    assert "POST /voyages/:id/auto-plan" in (sup.rd / "docs" / "contract.md").read_text(encoding="utf-8")
+    assert "API CONTRACT" in contract.text_for(sup.rd)
+    crit = contract.api_criteria(sup.rd, [{"id": "AC-1", "text": "Clicking Generate plan creates a plan"}])
+    assert "As API behaviour: POST /voyages/:id/auto-plan" in crit[0]["text"]
+
+
+def test_contract_failure_never_stops_the_run(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from core import contract, state as st
+    import agents.base as base
+    sup = _fake_sup(tmp_path)
+    sup.existing_repo = True
+    sup.state = SimpleNamespace(tasks=[st.Task(id=1, title="t", criteria=["AC-1"], files=[], part="backend")],
+                                extra={"profiles": {"backend": {}}, "part_dirs": {"backend": "."},
+                                       "workspace": str(tmp_path)})
+    sup.repo_context = lambda: ""
+    sup.run_id = "r-test"
+
+    def boom(*a, **k):
+        raise RuntimeError("all models failed")
+    monkeypatch.setattr(base, "run_agent", boom)
+    assert contract.make(sup) == {} and contract.text_for(sup.rd) == ""

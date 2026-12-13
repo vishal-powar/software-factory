@@ -18,3 +18,8 @@ change-requests/*
 config/ui-overrides.yaml
 config/ui-overrides.yaml.tmp
 .tools/
+
+# providers, models and chains added on the control screen (core/local_models.py); keys are in .env
+config/local.yaml
+config/local.yaml.tmp
+.env.tmp

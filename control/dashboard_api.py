@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from core import questions as q
@@ -770,3 +770,130 @@ def api_settings_reset(path: str | None = None) -> dict:
     from core import ui_settings
     ui_settings.reset(path)
     return ui_settings.payload(run_live=_run_live())
+
+
+# ---------------------------------------------------------------- providers, models, keys (core/local_models.py)
+# Keys go to .env and providers/chains to config/local.yaml, both git-ignored. No endpoint ever returns a key value,
+# and these only answer requests from this machine.
+class KeyBody(BaseModel):
+    value: str
+
+
+class ProviderBody(BaseModel):
+    name: str
+    base_url: str
+    label: str = ""
+
+
+class ChainBody(BaseModel):
+    name: str
+    entries: list[str]
+
+
+class ModelBody(BaseModel):
+    provider: str
+    model: str
+    tpm: int = 0
+    tpd: int = 0
+    chain: str = ""
+
+
+def _local_only(request) -> None:
+    from fastapi import HTTPException
+    host = (request.client.host if request.client else "") or ""
+    if host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(status_code=403, detail="keys and providers can only be changed from this machine")
+
+
+def _bad(e: Exception):
+    from fastapi import HTTPException
+    return HTTPException(status_code=404 if isinstance(e, KeyError) else 422, detail={"message": str(e).strip("'")})
+
+
+@router.get("/providers")
+def api_providers(request: Request) -> dict:
+    """Providers with their keys (name, set, last 4 characters: never the value), chains, limits, known models."""
+    _local_only(request)
+    from core import local_models
+    return local_models.payload()
+
+
+@router.post("/providers")
+def api_provider_add(body: ProviderBody, request: Request) -> dict:
+    _local_only(request)
+    from core import local_models
+    try:
+        local_models.add_provider(body.name, body.base_url, body.label)
+    except (ValueError, KeyError) as e:
+        raise _bad(e) from None
+    return local_models.payload()
+
+
+@router.delete("/providers/{name}")
+def api_provider_delete(name: str, request: Request) -> dict:
+    _local_only(request)
+    from core import local_models
+    try:
+        local_models.delete_provider(name)
+    except (ValueError, KeyError) as e:
+        raise _bad(e) from None
+    return local_models.payload()
+
+
+@router.post("/providers/{name}/keys")
+def api_key_add(name: str, body: KeyBody, request: Request) -> dict:
+    """Save a key to .env; the reply names the variable and its last 4 characters only."""
+    _local_only(request)
+    from core import local_models
+    try:
+        return local_models.add_key(name, body.value)
+    except (ValueError, KeyError) as e:
+        raise _bad(e) from None
+
+
+@router.delete("/keys/{var}")
+def api_key_delete(var: str, request: Request) -> dict:
+    _local_only(request)
+    from core import local_models
+    try:
+        local_models.delete_key(var)
+    except (ValueError, KeyError) as e:
+        raise _bad(e) from None
+    return {"ok": True}
+
+
+@router.post("/keys/{var}/test")
+def api_key_test(var: str, request: Request) -> dict:
+    _local_only(request)
+    from core import local_models
+    return local_models.test_key(var)
+
+
+@router.put("/chains")
+def api_chain_save(body: ChainBody, request: Request) -> dict:
+    _local_only(request)
+    from core import local_models
+    try:
+        local_models.set_chain(body.name, body.entries)
+    except (ValueError, KeyError) as e:
+        raise _bad(e) from None
+    return local_models.payload()
+
+
+@router.delete("/chains/{name}")
+def api_chain_reset(name: str, request: Request) -> dict:
+    _local_only(request)
+    from core import local_models
+    local_models.reset_chain(name)
+    return local_models.payload()
+
+
+@router.post("/models")
+def api_model_add(body: ModelBody, request: Request) -> dict:
+    _local_only(request)
+    from core import local_models
+    try:
+        local_models.add_model(body.provider, body.model, body.tpm, body.tpd, body.chain)
+    except (ValueError, KeyError) as e:
+        raise _bad(e) from None
+    return local_models.payload()

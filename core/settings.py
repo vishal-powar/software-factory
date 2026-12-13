@@ -100,6 +100,16 @@ def config(name: str) -> dict:
             data = deep_merge(data, (yaml.safe_load(contest.read_text(encoding="utf-8")) or {}).get(name) or {})
         except (OSError, yaml.YAMLError):
             pass
+    if name == "models":
+        # providers, extra keys, models and chains added on the control screen: this machine only (core/local_models.py)
+        local = Path(os.environ.get("FACTORY_LOCAL_CONFIG") or ROOT / "config" / "local.yaml")
+        if local.exists():
+            try:
+                data = deep_merge(data, (yaml.safe_load(local.read_text(encoding="utf-8")) or {}).get("models") or {})
+            except (OSError, yaml.YAMLError):
+                pass
+        from core.local_models import expand
+        data = expand(data)
     if name in OVERRIDABLE and overrides_path().exists():
         try:
             over = yaml.safe_load(overrides_path().read_text(encoding="utf-8")) or {}

@@ -431,3 +431,56 @@ def test_calibration_learns_both_ways(monkeypatch):
     assert guards._ratio[0] == 1.5                       # an undercount is learnt at once
     guards.calibrate(1000, 1000)
     assert 1.0 < guards._ratio[0] < 1.5                  # an overcount only slowly
+
+
+# ---------------------------------------------------------------- item 13: same fit check in the gateway
+class _Resp:
+    def __init__(self, code, text="", data=None):
+        self.status_code, self.text, self._data, self.headers = code, text, data, {}
+
+    def json(self):
+        return self._data
+
+    def raise_for_status(self):
+        pass
+
+
+def _gateway_env(monkeypatch, responses):
+    from llm import gateway
+    from core import guards
+    monkeypatch.setattr(gateway, "mock_llm", lambda: False)
+    for k in ("GROQ_API_KEY", "GROQ_API_KEY_2", "GROQ_API_KEY_3"):
+        monkeypatch.setenv(k, "test-key")
+    monkeypatch.setattr(guards, "_too_large", {})
+    monkeypatch.setattr(guards, "_ratio", [1.0])
+    monkeypatch.setattr(guards, "_recent", {})
+    monkeypatch.setattr(guards, "pace", lambda *a, **k: 0.0)
+    monkeypatch.setattr("core.trail.save_prompt", lambda *a, **k: None)
+    calls = []
+
+    def post(url, json=None, headers=None, timeout=None):
+        calls.append(json["model"])
+        return responses(json["model"], len(calls))
+    monkeypatch.setattr(gateway.httpx, "post", post)
+    monkeypatch.setattr(gateway.time, "sleep", lambda s: None)
+    return gateway, calls
+
+
+def test_gateway_skips_models_the_request_cannot_fit(monkeypatch):
+    ok = _Resp(200, data={"choices": [{"message": {"content": "{}"}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+    gateway, calls = _gateway_env(monkeypatch, lambda model, n: ok)
+    big = [{"role": "user", "content": "x" * 25000}]           # ~7,750: over qwen 7,000, under gpt-oss 8,000
+    log = _Log()
+    gateway.call_model("coder", big, log=log, agent="t")
+    assert calls and "qwen" not in calls[0]
+    assert any(t == "fallback" and "too large" in d.get("reason", "") for t, d in log.events)
+
+
+def test_gateway_moves_on_at_once_on_request_too_large(monkeypatch):
+    ok = _Resp(200, data={"choices": [{"message": {"content": "{}"}}], "usage": {}})
+    tl = _Resp(429, text="Request too large for model: Limit 8000, Requested 9500")
+    gateway, calls = _gateway_env(monkeypatch, lambda model, n: tl if n == 1 else ok)
+    gateway.call_model("planner", [{"role": "user", "content": "hi"}], log=_Log(), agent="t")
+    assert len(calls) == 2                                     # no waiting and retrying the same model
+    from core import guards
+    assert any(v == 8000 for v in guards._too_large.values())

@@ -85,6 +85,16 @@ def call_model(chain: str, messages: list[dict], *, log: EventLog, agent: str,
     from core import guards as _g
     est0 = sum(len(str(m.get("content", ""))) for m in messages) // 4 + 1500
     entries = _g.order_by_room(entries, est0)               # a model with room this minute goes first
+    # skip models this request cannot fit (their per-request limit, or one the API stated before): calling them only
+    # earns a "Request too large" after retries (same rule as the builder, agents/builder.py)
+    too_big = [e for e in entries if not _g.fits(e, est0)]
+    for e in too_big:
+        log.emit("fallback", phase=phase, task=task, role=agent, skipped=e,
+                 reason=f"request too large for this model's per-minute limit (~{est0} tokens estimated)")
+    entries = [e for e in entries if e not in too_big]
+    if not entries:
+        raise AllModelsFailed(f"all models in chain '{chain}' failed: the request (~{est0} tokens) is larger than "
+                              f"every model's per-request limit")
     last_error = ""
     for i, entry in enumerate(entries):
         provider, model = _split(entry)
@@ -115,6 +125,12 @@ def call_model(chain: str, messages: list[dict], *, log: EventLog, agent: str,
                 r = httpx.post(f"{base}/chat/completions", json=body,
                                headers={"Authorization": f"Bearer {key}"},
                                timeout=gw.get("timeout_seconds", 120))
+                if r.status_code in (413, 429) and "too large" in r.text.lower():
+                    # the request can never fit this model: learn its limit and move on at once, no waiting
+                    guards.note_too_large(entry, r.text, est)
+                    last_error = f"{entry}: HTTP {r.status_code}: {r.text[:300]}"
+                    failures = 99
+                    break
                 if r.status_code == 429:
                     wait = min(float(r.headers.get("retry-after", "5") or 5), gw.get("max_backoff_seconds", 30))
                     log.emit("rate_limit", phase=phase, task=task, role=agent, model=entry, wait_s=wait)

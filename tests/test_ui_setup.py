@@ -60,3 +60,12 @@ def test_choice_from_start_option_then_config():
     assert ui_setup.choice({"ui_library": "Bootstrap"}) == "bootstrap"
     assert ui_setup.choice({"ui_library": "nonsense"}) == "factory"
     assert ui_setup.choice({}) in ui_setup.CHOICES
+
+
+def test_every_template_file_with_the_app_name_gets_it_filled():
+    """Run f42e (mock, 13 Dec): App.vue kept a literal {{app_name}}: .vue was not in TEXT_SUFFIXES, the build broke."""
+    from core.build_loop import TEXT_SUFFIXES
+    for f in STACKS.glob("*/template/**/*"):
+        if f.is_file() and f.name not in ("Dockerfile", ".gitignore") and f.suffix not in (".ico", ".png"):
+            if "{{app_name}}" in f.read_text(encoding="utf-8", errors="replace"):
+                assert f.suffix in TEXT_SUFFIXES, f

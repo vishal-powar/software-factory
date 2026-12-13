@@ -32,7 +32,8 @@ from tools import git
 from tools.junit import failing_summary
 from tools.runner import StepResult, load_profile, run_step
 
-TEXT_SUFFIXES = {".py", ".md", ".txt", ".toml", ".yaml", ".yml", ".json", ".ts", ".tsx", ".js", ".html", ".css", ".example"}
+TEXT_SUFFIXES = {".py", ".md", ".txt", ".toml", ".yaml", ".yml", ".json", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".vue",
+                 ".html", ".css", ".scss", ".example"}
 
 
 def part_info(sup, role: str, stack: str) -> tuple[Path, dict]:

@@ -1,0 +1,21 @@
+/* Factory UI look for Bootstrap 5.3: load AFTER bootstrap.css and factory-ui.css.
+   Maps Bootstrap's CSS variables onto the Factory UI tokens, so Bootstrap components (btn, card, table, form-control,
+   badge, alert, modal, nav-tabs) take the same colours, radius and dark mode as the ui-* classes. */
+:root, [data-bs-theme] {
+  --bs-body-font-family: var(--ui-font); --bs-body-bg: var(--ui-bg); --bs-body-color: var(--ui-text);
+  --bs-secondary-color: var(--ui-text-muted); --bs-border-color: var(--ui-border);
+  --bs-primary: var(--ui-primary); --bs-success: var(--ui-success); --bs-warning: var(--ui-warning);
+  --bs-danger: var(--ui-danger); --bs-info: var(--ui-info);
+  --bs-link-color: var(--ui-primary); --bs-link-hover-color: var(--ui-primary-hover);
+  --bs-border-radius: var(--ui-radius-sm); --bs-border-radius-lg: var(--ui-radius); --bs-border-radius-xl: var(--ui-radius-lg);
+  --bs-box-shadow-sm: var(--ui-shadow-sm); --bs-box-shadow: var(--ui-shadow);
+  --bs-tertiary-bg: var(--ui-surface-2); --bs-secondary-bg: var(--ui-surface-2);
+  --bs-focus-ring-color: rgb(59 91 219 / 0.35);
+}
+.card { --bs-card-bg: var(--ui-surface); --bs-card-border-color: var(--ui-border); box-shadow: var(--ui-shadow-sm); }
+.btn-primary { --bs-btn-bg: var(--ui-primary); --bs-btn-border-color: var(--ui-primary); --bs-btn-color: var(--ui-on-primary);
+  --bs-btn-hover-bg: var(--ui-primary-hover); --bs-btn-hover-border-color: var(--ui-primary-hover); --bs-btn-active-bg: var(--ui-primary-hover); }
+.table { --bs-table-bg: var(--ui-surface); --bs-table-color: var(--ui-text); --bs-table-border-color: var(--ui-border); }
+.table > thead th { color: var(--ui-text-muted); background: var(--ui-surface-2); font-weight: 600; }
+.form-control, .form-select { background-color: var(--ui-surface); color: var(--ui-text); border-color: var(--ui-border-strong); }
+.modal { --bs-modal-bg: var(--ui-surface); --bs-modal-border-radius: var(--ui-radius-lg); }

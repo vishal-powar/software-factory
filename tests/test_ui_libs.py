@@ -39,3 +39,32 @@ def test_nothing_installed_means_nothing_added(tmp_path):
     (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"@acme/kit": "1"}}))
     assert ui_libs.find(tmp_path) == [] and ui_libs.card([]) == ""
 
+
+def test_style_card_follows_the_apps_own_library(tmp_path):
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"react": "19", "bootstrap": "5"}}))
+    card = ui_libs.style_card(tmp_path, "React")
+    assert "Bootstrap 5" in card and "Factory UI" not in card
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"vue": "3", "vuetify": "3"}}))
+    assert "Vuetify" in ui_libs.style_card(tmp_path)
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"react": "19", "class-variance-authority": "1"},
+                                                       "devDependencies": {"tailwindcss": "4"}}))
+    (tmp_path / "components.json").write_text("{}")
+    assert "shadcn/ui" in ui_libs.style_card(tmp_path) and "Tailwind CSS (" not in ui_libs.style_card(tmp_path)
+
+
+def test_bare_app_gets_nothing_until_factory_ui_is_installed(tmp_path):
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"vue": "3"}}))
+    assert ui_libs.style_card(tmp_path) == ""
+    assert ui_libs.install_design_system(tmp_path, "vue") == ["src/ui/factory-ui.css", "src/ui/ui.ts"]
+    card = ui_libs.style_card(tmp_path, "Vue")
+    assert card.startswith("Factory UI") and "UiPageHeader" in card and "{WRAPPERS}" not in card
+    assert ui_libs.install_design_system(tmp_path, "vue") == []          # never overwrites
+
+
+def test_every_framework_has_its_wrappers_and_cards_stay_small():
+    for fw in ("react", "vue", "angular", "vanilla"):
+        for src, _ in ui_libs.FRAMEWORK_FILES[fw]:
+            assert (ui_libs.DS / src).is_file()
+    for card in (ui_libs.DS / "cards").glob("*.md"):
+        assert len(card.read_text(encoding="utf-8")) < 900, card.name
+    assert ui_libs.framework_of("@angular/core") == "angular" and ui_libs.framework_of("static html") == "vanilla"

@@ -591,6 +591,10 @@ def conventions(ws: Path, part: dict, task_text: str = "") -> str:
         from core.ui_polish import CARD
         lines.append(CARD)
     if part.get("role") == "frontend":
+        from core import ui_libs
+        style = ui_libs.style_card(ws / part["dir"], str(pr.get("framework", "")))
+        if style:
+            lines += ["", style]
         ui = ui_skills(pr, task_text)
         if ui:
             lines += ["", ui]

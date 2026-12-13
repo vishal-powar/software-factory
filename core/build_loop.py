@@ -875,6 +875,11 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
                                            c["text"] for c in _criteria(sup, task.criteria)))
     else:
         conventions = _conventions(stack)
+        if role == "frontend":                   # the Factory UI system (or the chosen CSS library) of a new app
+            from core import ui_libs
+            style = ui_libs.style_card(pdir, stack)
+            if style:
+                conventions = (conventions + "\n\n" + style).strip()
 
     criteria = _criteria(sup, task.criteria)
     from core import contract

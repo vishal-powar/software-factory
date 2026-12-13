@@ -1,0 +1,14 @@
+/* Tailwind 4: the Factory UI tokens as theme values. In the app's main CSS:
+     @import "tailwindcss";
+     @import "./ui/factory-ui.css";
+     @import "./ui/theme.css";
+   Then bg-surface, text-muted, bg-primary, rounded-lg, shadow ... all follow the Factory UI tokens (and dark mode). */
+@theme inline {
+  --color-bg: var(--ui-bg); --color-surface: var(--ui-surface); --color-surface-2: var(--ui-surface-2);
+  --color-border: var(--ui-border); --color-text: var(--ui-text); --color-muted: var(--ui-text-muted);
+  --color-primary: var(--ui-primary); --color-primary-hover: var(--ui-primary-hover); --color-primary-soft: var(--ui-primary-soft);
+  --color-primary-foreground: var(--ui-on-primary);
+  --color-success: var(--ui-success); --color-warning: var(--ui-warning); --color-danger: var(--ui-danger); --color-info: var(--ui-info);
+  --radius-sm: var(--ui-radius-sm); --radius-md: var(--ui-radius); --radius-lg: var(--ui-radius-lg);
+  --font-sans: var(--ui-font); --font-mono: var(--ui-mono);
+}

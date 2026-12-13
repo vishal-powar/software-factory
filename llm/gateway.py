@@ -206,6 +206,6 @@ def provider_health() -> dict:
     used = {e.split(":", 1)[0] for chain in config("models")["chains"].values() for e in chain}
     for name, p in config("models")["providers"].items():
         if name not in used:
-            continue                         # e.g. "event" before the organizers share their models
+            continue                         # a provider no chain uses
         out[name] = bool(env(p["key_env"])) if p.get("key_env") else True
     return out

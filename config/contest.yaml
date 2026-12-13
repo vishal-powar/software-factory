@@ -1,10 +1,7 @@
 # Contest day (12 Dec). Merged ON TOP of factory.yaml, agents.yaml and models.yaml. No keys here: GROQ_API_KEY, GROQ_API_KEY_2, GROQ_API_KEY_3,
-# EVENT_BASE_URL / EVENT_API_KEY (the judges' shared model), GITHUB_TOKEN, FLOOR_URL and FLOOR_TOKEN live in .env.
+# GITHUB_TOKEN, FLOOR_URL and FLOOR_TOKEN live in .env.
 #
-# Decision (17:20): the judges' glm-5.3-flash first: fast now and no limits; Groq keys behind it.
-# Earlier decision: Groq first. The judges' shared model (qwen3-coder-next) has no token limit but slowed to ~9-12 tokens/s
-# under every team's load (Aider timed out after 600 s). Groq is fast but allows ~7-8K tokens a minute per model, so
-# a builder prompt too large for it gets a rate-limit error and that try moves on to the shared model automatically.
+# The judges' shared model ("event" provider) was only for the contest day and is gone: chains use free tiers only.
 
 models:
   providers:
@@ -15,9 +12,9 @@ models:
       base_url: https://api.groq.com/openai/v1
       key_env: GROQ_API_KEY_3
   chains:                                        # when one key is busy this minute, the same model on the other key goes first
-    planner: ["groq:openai/gpt-oss-120b", "groq2:openai/gpt-oss-120b", "groq3:openai/gpt-oss-120b", "event:z-ai/glm-5.3-flash", "groq:qwen/qwen3.8-27b"]   # small prompts: Groq is fast (glm hung 5+ min on the plan at 17:31)
-    coder:   ["event:z-ai/glm-5.3-flash", "groq:qwen/qwen3.8-27b", "groq2:qwen/qwen3.8-27b", "groq3:qwen/qwen3.8-27b", "groq:openai/gpt-oss-120b", "groq2:openai/gpt-oss-120b", "groq3:openai/gpt-oss-120b"]
-    review:  ["groq:openai/gpt-oss-20b", "groq2:openai/gpt-oss-20b", "groq3:openai/gpt-oss-20b", "event:z-ai/glm-5.3-flash"]   # not the coder's model
+    planner: ["groq:openai/gpt-oss-120b", "groq2:openai/gpt-oss-120b", "groq3:openai/gpt-oss-120b", "groq:qwen/qwen3.8-27b"]
+    coder:   ["groq:qwen/qwen3.8-27b", "groq2:qwen/qwen3.8-27b", "groq3:qwen/qwen3.8-27b", "groq:openai/gpt-oss-120b", "groq2:openai/gpt-oss-120b", "groq3:openai/gpt-oss-120b"]
+    review:  ["groq:openai/gpt-oss-20b", "groq2:openai/gpt-oss-20b", "groq3:openai/gpt-oss-20b"]   # not the coder's model
   limits:                                        # the second key's limits, so the factory can switch keys by room
     groq2:openai/gpt-oss-120b: {tpd: 200000, rpd: 1000, tpm: 8000}
     groq2:openai/gpt-oss-20b:  {tpd: 200000, rpd: 1000, tpm: 8000}

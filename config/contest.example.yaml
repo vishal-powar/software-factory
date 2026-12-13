@@ -3,15 +3,15 @@
 
 models:
   providers:
-    event:                                    # the organizers' OpenAI-compatible endpoint
-      base_url: https://REPLACE.example.com/v1
-      key_env: EVENT_API_KEY                  # put EVENT_API_KEY=... in .env
-  chains:                                     # order = first choice first; keep 2-3 models per chain
-    planner: ["event:REPLACE-big-model", "groq:openai/gpt-oss-120b"]
-    coder:   ["event:REPLACE-coder-model", "groq:qwen/qwen3.8-27b"]
-    review:  ["event:REPLACE-small-model"]
-  limits:                                     # tokens per minute per model, if they tell us (pacing)
-    event:REPLACE-coder-model: {tpm: 30000}
+    groq2:                                    # a second Groq account: its own per-minute and daily allowance
+      base_url: https://api.groq.com/openai/v1
+      key_env: GROQ_API_KEY_2                 # put GROQ_API_KEY_2=... in .env
+  chains:                                     # order = first choice first
+    planner: ["groq:openai/gpt-oss-120b", "groq2:openai/gpt-oss-120b"]
+    coder:   ["groq:qwen/qwen3.8-27b", "groq2:qwen/qwen3.8-27b"]
+    review:  ["groq:openai/gpt-oss-20b", "groq2:openai/gpt-oss-20b"]
+  limits:                                     # per model: tokens a day / requests a day / tokens a minute (pacing)
+    groq2:qwen/qwen3.8-27b: {tpd: 200000, rpd: 1000, tpm: 8000, itpm: 7000}
 
 factory:
   delivery:

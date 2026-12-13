@@ -89,7 +89,7 @@ Full reasoning and evidence: the team's doc "Factory improvements after the 12 D
 
 - Groq free tier: per model per key ~8K tokens/min (qwen3.8-27b: 7K input/min), ~200K tokens/day. Extra keys add
   speed and daily allowance, not per-call capacity.
-- The judges' shared model was set up as provider `event` (`EVENT_BASE_URL`, `EVENT_API_KEY`); it changed during
+- (Gone after the contest; removed from the config on 13 Dec.) The judges' shared model was set up as provider `event` (`EVENT_BASE_URL`, `EVENT_API_KEY`); it changed during
   the day (qwen3-coder-next, then z-ai/glm-5.3-flash) and its speed changed with load.
 - `config/contest.yaml` at hand-over: builder `event:z-ai/glm-5.3-flash` first, planner and review on Groq first,
   three Groq keys (`groq`, `groq2`, `groq3`), timeout 300 s, repo map 512.

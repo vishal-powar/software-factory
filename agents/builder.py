@@ -306,6 +306,24 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
     return False, last
 
 
+def smallest_fits(part_dir: Path, task: dict, criteria: list[dict], conventions: str, files: list[str]) -> bool:
+    """Would the builder's smallest prompt (no repo map, no reference files, no feedback) fit at least one usable
+    model? True in mock mode, or when nothing can be judged."""
+    if mock_llm():
+        return True
+    from core import guards
+    spec = config("agents")["builder"]
+    chain = [e for e in config("models")["chains"][spec["model_chain"]]
+             if not (config("models")["providers"].get(e.split(":", 1)[0]) or {}).get("key_env")
+             or env(config("models")["providers"][e.split(":", 1)[0]]["key_env"])]
+    chain = [e for e in chain if not guards.exhausted(e)]
+    if not chain:
+        return True
+    msg = instruction(task, criteria, conventions, None)
+    existing = [f for f in files if (part_dir / f).exists()]
+    return any(guards.fits(e, request_tokens(part_dir, msg, existing, [], 0, reserved_output(e, spec))) for e in chain)
+
+
 def reserved_output(entry: str, spec: dict) -> int:
     """Output tokens Aider asks for (see _model_settings): Groq counts them against the limit with the prompt."""
     n = int(spec.get("max_output_tokens", 2500))

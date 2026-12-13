@@ -515,3 +515,31 @@ def test_gateway_moves_on_at_once_on_a_daily_limit(monkeypatch, tmp_path):
     log = _Log()
     gateway.call_model("planner", [{"role": "user", "content": "hi"}], log=log, agent="t")
     assert any("daily limit" in d.get("reason", "") for t, d in log.events)   # skipped without a call
+
+
+# ---------------------------------------------------------------- item 15: right-sized tasks
+def test_split_big_keeps_order_and_renumbers():
+    from core import sizing, state as st
+    tasks = [st.Task(id=1, title="a", criteria=["AC-1"]),
+             st.Task(id=2, title="b", criteria=[f"AC-{i}" for i in range(2, 9)], files=["x.ts"])]
+    out, n = sizing.split_big(tasks, 3)
+    assert n == 1 and [t.id for t in out] == [1, 2, 3, 4]
+    assert [t.criteria for t in out[1:]] == [["AC-2", "AC-3", "AC-4"], ["AC-5", "AC-6", "AC-7"], ["AC-8"]]
+    assert all(t.files == ["x.ts"] for t in out[1:]) and out[1].title == "b (part 1/3)"
+
+
+def test_split_task_puts_the_rest_right_after():
+    from core import sizing, state as st
+    tasks = [st.Task(id=1, title="a", criteria=["AC-1", "AC-2", "AC-3"]), st.Task(id=2, title="b", criteria=["AC-4"])]
+    new = sizing.split_task(tasks, tasks[0])
+    assert tasks[0].criteria == ["AC-1", "AC-2"] and new.criteria == ["AC-3"] and new.id == 3
+    assert [t.id for t in tasks] == [1, 3, 2]
+    assert sizing.split_task(tasks, tasks[2]) is None
+
+
+def test_smallest_fits_judges_the_smallest_prompt(monkeypatch, tmp_path):
+    builder, _ = _builder_env(monkeypatch, lambda m: 0)
+    monkeypatch.setattr(builder, "request_tokens", lambda *a, **k: 5000)
+    assert builder.smallest_fits(tmp_path, {"id": 1, "title": "t"}, [], "", [])
+    monkeypatch.setattr(builder, "request_tokens", lambda *a, **k: 50000)
+    assert not builder.smallest_fits(tmp_path, {"id": 1, "title": "t"}, [], "", [])

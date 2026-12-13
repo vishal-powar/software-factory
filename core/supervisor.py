@@ -488,6 +488,11 @@ class Supervisor:
             tasks[-1].criteria += missing
             self.log.emit("retry", phase="plan", agent="planner",
                           why=f"criteria not in any task, added to last task: {missing}")
+        from core import sizing
+        tasks, n = sizing.split_big(tasks, int(config("factory").get("planning", {}).get("max_criteria_per_task", 3)))
+        if n:
+            self.log.emit("guard", phase="plan", guard="task size",
+                          what=f"{n} task(s) with too many criteria split into smaller tasks")
         self.state.tasks = tasks
         self.save()
         from core import guards

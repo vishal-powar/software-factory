@@ -815,6 +815,16 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
         conventions = (conventions + "\n\n" + api).strip()
         if role == "backend":
             criteria = contract.api_criteria(sup.rd, criteria)
+    from core import sizing
+    while not builder_mod.smallest_fits(pdir, task.model_dump(), criteria, conventions, list(task.files)):
+        new = sizing.split_task(sup.state.tasks, task)        # too big for one request: build it in two halves
+        if new is None:
+            break
+        log.emit("guard", phase="build", task=task.id, guard="task size",
+                 what=f"the task does not fit any model in one request: split, criteria {new.criteria} moved to "
+                      f"new task {new.id}")
+        sup.save()
+        criteria = [c for c in criteria if c["id"] in task.criteria]
     before_tests = git.head(ws)
     test_files = _write_task_tests(sup, ws, pdir, prof, task, criteria, conventions)
     task_base = git.head(ws)

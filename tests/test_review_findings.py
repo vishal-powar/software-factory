@@ -54,7 +54,7 @@ def test_planner_ids_and_nulls_cannot_crash(monkeypatch):
         sup.state.phases_done.append(ph)
     sup.plan()
     t = sup.state.tasks[0]
-    assert t.id == 1 and t.title == "Task 1" and t.criteria[0] == "AC-1"
+    assert t.id == 1 and t.title.startswith("Task 1") and t.criteria[0] == "AC-1"
     assert (run_dir_for(rid) / "docs" / "plan.json").exists()
 
 

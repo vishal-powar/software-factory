@@ -39,7 +39,7 @@ first, builds with Aider, checks every task with gates, and pushes each green ta
 ## Checks before every commit
 
 ```
-python -m pytest -q                                   # ~5 min, all must pass (138 at hand-over)
+python -m pytest -q                                   # ~5 min, all must pass (138 at hand-over, 240+ on 14 Dec)
 FACTORY_MOCK_LLM=1 python factory.py practice --mock  # 7/7 PASS, no tokens used
 ```
 
@@ -65,25 +65,40 @@ Fixed on `post-contest-fixes` (commit 7c183df):
 4. A partial commit becomes the checkpoint (`state.green_sha`), so a later revert never undoes pushed work.
 5. Push conflict in trail files: rebase with `-X theirs` (this run's commits win), abort cleanly otherwise.
 
-## Open improvements (do these next, in order)
+## Open improvements: status on 14 Dec
 
-Full reasoning and evidence: the team's doc "Factory improvements after the 12 Dec final".
+The twelve items from the 12 Dec final ("Factory improvements after the 12 Dec final") are all done on
+`post-contest-fixes`, except a rehearsal on a repo as big as the real one:
 
-1. Fail fast on "too large": Aider retries ~70 s before giving up; make the first rejection cost ~1 s.
-2. Shrink the prompt when no model fits (repo map 768 -> 256, drop the reference file, only the task's files)
-   before falling back to an unlimited model.
-3. The same fit check in `llm/gateway.py` (planner, test writer, reviewer).
-4. Check new tests against the existing code before building: setup calls must succeed; a 404/401 on them means
-   the test is wrong (rewrite the test). Detect the base path existing tests use (e.g. `/api`) and fix raw URLs.
-5. Test doctor sees the helpers too, and runs as soon as every call in a new test returns 404.
-6. Keep the best attempt instead of reverting to the task start (tries reached 32/34 and were thrown away).
-7. Fixer for compile/syntax-only failures: send only the error lines and the file (`llm/prompts/fixer.md` exists).
-8. Switch to a different builder model after the same failure twice.
-9. A person's hint about a wrong test goes to the test doctor, not only to the builder; hints like "use model X"
-   need an explicit action.
-10. Model preflight at startup: one builder-sized prompt per model; order chains by fit and speed.
-11. Stop the run's database container at the end of a run (port 5432 stayed taken between runs).
-12. Rehearse on a repo as big as the real one (prompt-size problems only show there).
+1. Fail fast on "too large": Aider is stopped at the first rejection (c30e388).
+2. Shrink the prompt when no model fits: three levels, repo map down to 0 (a355f9c).
+3. The same fit check in `llm/gateway.py` (e19cc1e).
+4. New tests checked against the app before the build: raw URLs, missing routes (86c7131, e672f98 Test Judge).
+5. Test doctor sees the helpers and runs on all-404 (1cf1fe6).
+6. Keep the best attempt (58ecfd3).
+7. Fixer for compile/lint-only failures (28d5e12).
+8. Another builder model after the same failure twice (28d5e12).
+9. A person's hint: "the test is wrong" goes to the test doctor first, "use model X" puts X first in the builder's
+   chain (or a notice says it is not in the chain); `core/hints.py`.
+10. Model check at run start (08c36e8): all models at once, dead ones skipped all run, slow ones (over
+    `models.slow_seconds`, or 3x slower than the fastest) go last. A tiny prompt, not a builder-sized one: the fit of
+    each prompt is checked per call, and a builder-sized prompt per model would eat a free tier's minute.
+11. The run's database container is stopped at the end (f5b3b45).
+12. Still open: rehearse on a repo as big as the real one. The rerun of the final is set up in
+    `C:\work\rerun-final` (see its RERUN.md); not started.
+
+Added on 13-14 Dec (beyond the list):
+- Look and feel: four frontend starters (React, Vue, Angular, vanilla; `stacks/`), the Factory UI design system
+  (`standards/design-system/`, plain CSS, light/dark), UI library per run (`quality.ui_library`: factory, tailwind,
+  bootstrap, shadcn; set up by code in `core/ui_setup.py`, falls back to Factory UI on any failure), a design brief
+  after the plan (`core/design.py`, `docs/design.md`), UI checks in integration (`core/ui_checks.py`; the browser part
+  needs Playwright, not installed by default).
+- Existing repos: a UI library's own agent docs (llms.txt, AGENTS.md) go to the builder (`core/ui_libs.py`).
+- Control screen Settings (gear beside the theme switch): run, quality, agents, providers & keys (stored in `.env`,
+  shown as last 4 only), models & chains (`config/local.yaml`, git-ignored; `core/local_models.py`).
+- Removed and kept outside the repo: the Factory Floor add-on (`C:\work\factory-floor-addon`) and Sunset UI support
+  (`C:\work\sunset-ui-addon`), each with INTEGRATE.md. The only add-on left is the GitHub issues poller
+  (`addons.issues`).
 
 ## Useful facts
 

@@ -210,7 +210,7 @@ def run_aider(cmd: list[str], cwd: Path, aider_env: dict, timeout: float = 600,
 def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: str, feedback: str | None,
                files: list[str], *, log: EventLog, attempt: int, existing_repo: bool = False,
                read_files: list[str] | None = None, timeout: float = 600.0,
-               avoid_model: str | None = None) -> tuple[bool, str]:
+               avoid_model: str | None = None, prefer_model: str | None = None) -> tuple[bool, str]:
     """read_files: reference docs Aider may read but not edit (e.g. the project's own pattern files)."""
     """Returns (ran_ok, output). ran_ok=False means Aider itself failed on every model (not a test failure)."""
     if mock_llm():
@@ -260,6 +260,15 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         # only repeat it)
         chain = [e for e in chain if e.split(":", 1)[1] != avoid_model] + \
             [e for e in chain if e.split(":", 1)[1] == avoid_model]
+    if prefer_model:
+        # a person asked for this model (core/hints.py): it goes first if the prompt fits it
+        pick = [e for e in chain if e == prefer_model or e.split(":", 1)[1] == prefer_model.split(":", 1)[-1]]
+        if pick:
+            chain = pick + [e for e in chain if e not in pick]
+        else:
+            log.emit("notice", phase="build", task=task["id"],
+                     what=f"the model a person asked for ({prefer_model}) cannot take this prompt or has no key; "
+                          f"using {chain[0]}")
     read_files = lv["read"]
     if n:
         log.emit("guard", phase="build", task=task["id"], guard="prompt shrunk",

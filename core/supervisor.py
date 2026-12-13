@@ -237,27 +237,38 @@ class Supervisor:
         self.save()
 
     def _model_check(self) -> None:
-        """Before the run: one tiny call per model and key in the chains. A model with a bad key, one that is gone or
-        unreachable is skipped for the whole run instead of failing inside every task; one that answers slowly goes
-        last; one whose daily limit is used up waits for its reset (models.check_at_start, default on)."""
+        """Before the run: one tiny call per model and key in the chains, all at once. A model with a bad key, one that
+        is gone or unreachable is skipped for the whole run instead of failing inside every task; one whose daily
+        limit is used up waits for its reset; one that answers slowly goes last for 30 minutes: slower than
+        models.slow_seconds, or much slower than the fastest (CLAUDE.md item 10: order chains by measured speed).
+        models.check_at_start, default on."""
+        from concurrent.futures import ThreadPoolExecutor
+
         from core.settings import mock_llm
         if mock_llm() or not (config("models").get("check_at_start", True)):
             return
         from core import guards
         from llm.gateway import check_model
-        entries = list(dict.fromkeys(e for c in config("models")["chains"].values() for e in c))
-        bad, slow = [], []
-        for e in entries:
-            if e.startswith("ollama:"):
-                continue
+        entries = [e for e in dict.fromkeys(e for c in config("models")["chains"].values() for e in c)
+                   if not e.startswith("ollama:")]
+
+        def one(e: str) -> tuple[str, bool, str, float]:
             t0 = time.monotonic()
             try:
                 ok, detail = check_model(e)
             except Exception as ex:  # noqa: BLE001
                 ok, detail = False, f"cannot connect: {ex}"
-            took = time.monotonic() - t0
+            m = re.search(r"ok in (\d+) ms", detail or "")
+            return e, ok, detail, (int(m.group(1)) / 1000 if m else time.monotonic() - t0)
+
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(entries)))) as pool:
+            results = list(pool.map(one, entries))
+        fastest = min((took for _, ok, _, took in results if ok), default=0.0)
+        limit = float(config("models").get("slow_seconds", 20))
+        bad, slow = [], []
+        for e, ok, detail, took in results:
             if ok:
-                if took > float(config("models").get("slow_seconds", 20)):
+                if took > limit or (took > 8 and took > 3 * max(fastest, 0.1)):
                     guards.note_slow(e, 30)
                     slow.append(f"{e} ({int(took)} s)")
                 continue
@@ -270,7 +281,8 @@ class Supervisor:
                                                detail):
                 guards.mark_dead(e)
                 bad.append(f"{e}: {detail[:120]}")
-        self.log.emit("model_check", checked=len(entries), unusable=bad, slow=slow)
+        self.log.emit("model_check", checked=len(entries), unusable=bad, slow=slow,
+                      seconds={e: round(took, 1) for e, ok, _, took in results if ok})
         if bad or slow:
             self.log.emit("notice", phase="intake",
                           what=("models skipped this run: " + "; ".join(bad) if bad else "")

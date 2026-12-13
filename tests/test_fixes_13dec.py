@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -862,3 +863,45 @@ def test_toolchain_missing_names_who_needs_it(monkeypatch, tmp_path):
     missing = build_loop.toolchain_missing(sup, tmp_path)
     assert missing == ["pnpm (needed by backend install, backend test, frontend install)",
                        "docker (needed by the database (Docker Compose))"]
+
+
+def test_builder_puts_the_model_a_person_asked_for_first(monkeypatch, tmp_path):
+    # CLAUDE.md item 9: "use model X" in a hint must switch the model, not only reach the builder as text
+    builder, cmds = _builder_env(monkeypatch, lambda m: 3000)
+    builder.build_task(tmp_path, {"id": 8, "title": "t"}, [], "", None, [], log=_Log(), attempt=3,
+                       prefer_model="openai/gpt-oss-120b", avoid_model="openai/gpt-oss-120b")
+    assert cmds[0][cmds[0].index("--model") + 1].endswith("openai/gpt-oss-120b")
+
+
+def test_a_persons_hint_reaches_the_test_doctor(monkeypatch, tmp_path):
+    from core import build_loop
+    import agents.base as base
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_task_1.py").write_text("def test_a():\n    assert False\n", encoding="utf-8")
+    seen = {}
+    monkeypatch.setattr(base, "run_agent", lambda name, v, **k: seen.update(name=name, **v) or {
+        "verdict": "code", "why": "the test is right"})
+    ok = build_loop._test_doctor(_fake_sup(tmp_path), tmp_path, tmp_path, {}, _task(), [{"id": "AC-1", "text": "x"}],
+                                 ["tests/test_task_1.py"], {"failing_tests": ["tests/test_task_1.py::test_a"]},
+                                 "assert False", "HEAD", hint="the test is wrong, the API is under /api")
+    assert not ok and seen["name"] == "test_doctor" and "under /api" in seen["hint"]
+
+
+def test_model_check_puts_much_slower_models_last(monkeypatch, tmp_path):
+    # CLAUDE.md item 10: chains ordered by measured speed (a model 3x slower than the fastest, over 8 s, goes last)
+    from core import guards, supervisor
+    import llm.gateway as gw
+    monkeypatch.setattr(guards, "_dead", set())
+    monkeypatch.setattr(guards, "_slow", {})
+    monkeypatch.setattr(supervisor, "config", lambda name: {"chains": {"a": ["p:slow", "p:fast", "p:ok"]}}
+                        if name == "models" else {})
+    monkeypatch.setattr("core.settings.mock_llm", lambda: False)
+    answers = {"p:slow": (True, "ok in 12000 ms"), "p:fast": (True, "ok in 900 ms"), "p:ok": (True, "ok in 2500 ms")}
+    monkeypatch.setattr(gw, "check_model", lambda e: answers[e])
+    sup = supervisor.Supervisor.__new__(supervisor.Supervisor)
+    sup.log = _Log()
+    sup._model_check()
+    assert guards.demote_slow(["p:slow", "p:fast", "p:ok"]) == ["p:fast", "p:ok", "p:slow"]
+    ev = [d for t, d in sup.log.events if t == "model_check"][0]
+    assert ev["seconds"] == {"p:slow": 12.0, "p:fast": 0.9, "p:ok": 2.5}

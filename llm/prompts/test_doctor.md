@@ -27,3 +27,6 @@ What the app has TODAY (its test helpers, the routes the code defines, its own t
 in the test must use these exactly: never "correct" a call to a route that is not listed here, and a 404 on a raw
 URL usually means the test skipped the helper that adds the path prefix and login token:
 {app}
+
+A person watching the run says (empty when nobody did; when it is there, it is the strongest evidence you have):
+{hint}

@@ -947,6 +947,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
     attempt, info = 0, {}
     best = None                             # (snapshot sha, task_base it was made on, gate info)
     repeats, last_hash, avoid = 0, None, None   # the same failure twice in a row -> another builder model
+    prefer = None                               # a model a person asked for in a hint (core/hints.py)
     while attempt < max_attempts:
         attempt += 1
         sup.check_control()
@@ -999,7 +1000,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
         ran, out = builder_mod.build_task(pdir, task.model_dump(), criteria, conv_call, feedback, files,
                                           log=log, attempt=attempt, existing_repo=sup.existing_repo,
                                           read_files=read, timeout=min(600.0, spare - _GATE_S),
-                                          avoid_model=avoid)
+                                          avoid_model=avoid, prefer_model=prefer)
         if not ran:
             log.emit("edit_errors", phase="build", task=task.id, attempt=attempt, errors=[out[-400:]])
         _protect_tests(sup, ws, pdir, prof, task, task_base, test_files)
@@ -1086,6 +1087,24 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
             hint = _ask_human(sup, task, info, feedback)
             if hint:
                 # one more attempt with the person's hint (counted as a human intervention by the answer event)
+                from core import hints
+                said = hints.read(hint)
+                if said["model"]:
+                    prefer, avoid = said["model"], None
+                    log.emit("guard", phase="build", task=task.id, guard="person's hint",
+                             what=f"the next attempts start with {prefer}, as asked")
+                elif said["model_word"]:
+                    log.emit("notice", phase="build", task=task.id,
+                             what=f"the hint asks for model '{said['model_word']}', which is not in the builder's "
+                                  f"chain; add it under Settings > Models & chains. Carrying on with the chain.")
+                if said["test"] and info.get("failing_tests") and \
+                        all(t.split("::")[0] in test_files for t in info["failing_tests"]):
+                    # the person says a test is wrong: the builder may not change tests, the test doctor may
+                    log.emit("guard", phase="build", task=task.id, guard="person's hint",
+                             what="the hint says a test is wrong: the test doctor gets it first")
+                    if _test_doctor(sup, ws, pdir, prof, task, criteria, test_files, info, res.output, task_base,
+                                    hint=hint):
+                        task_base = git.head(ws)           # the corrected test is committed: attempts keep it
                 feedback = f"A PERSON looked at this failure and says: {hint}\n\n" + (feedback or "")
                 is_loop, max_attempts = False, max(max_attempts, attempt + 1)
         own = [t for t in info.get("regressed_tests", [])
@@ -1275,7 +1294,7 @@ def _all_unreachable(output: str, info: dict) -> bool:
 
 
 def _test_doctor(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria: list[dict], test_files: list[str],
-                 info: dict, output: str, task_base: str) -> bool:
+                 info: dict, output: str, task_base: str, hint: str = "") -> bool:
     """One small call: is the failing new test itself wrong? If so, write the corrected test (only our own test
     file, committed on top of the task's code), and return True."""
     from agents.base import run_agent
@@ -1296,7 +1315,7 @@ def _test_doctor(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria:
         out = run_agent("test_doctor", {"criteria": "\n".join(f"- {c['id']}: {c['text']}" for c in criteria),
                                         "path": file, "test": (pdir / file).read_text(encoding="utf-8")[:6000],
                                         "failure": output[-1500:], "code": code[:6000] or "(no code changed)",
-                                        "app": app or "(not available)"},
+                                        "app": app or "(not available)", "hint": hint or "(nobody)"},
                         log=sup.log, phase="build", task=task.id)
     except Exception as e:  # noqa: BLE001 - the doctor is optional
         sup.log.emit("notice", phase="build", task=task.id, what=f"test doctor skipped: {e}"[:200])

@@ -367,7 +367,9 @@ def _gate(sup, role: str, pdir: Path, prof: dict, updatable: tuple[str, ...] = (
     # failing is not
     regressions = [t for t in base if not tests.tests.get(t, False) and not is_retired(t, retired)
                    and not (t not in tests.tests and t.split("::", 1)[0] in updatable)]
-    already = set((sup.state.extra.get("baseline_failing") or {}).get(role, []))
+    # tests failing before the run, and new tests a partial task left failing (item 6): neither blocks this task
+    already = set((sup.state.extra.get("baseline_failing") or {}).get(role, [])) | \
+        set((sup.state.extra.get("known_failing") or {}).get(role, []))
     failing = [t for t, ok in tests.tests.items() if not ok and t not in already and not is_retired(t, retired)]
     suite_ran = bool(tests.tests) or not prof.get("test") or bool(prof.get("empty_suite_ok"))
     silent = [] if prof.get("results") == "exit" or not prof.get("test") else \
@@ -375,7 +377,8 @@ def _gate(sup, role: str, pdir: Path, prof: dict, updatable: tuple[str, ...] = (
     ok = lint.ok and build.ok and suite_ran and not regressions and not failing and not silent
     info = {"ok": ok, "passed": tests.passed, "total": tests.total, "failing": len(failing),
             "regressions": len(regressions), "lint_ok": lint.ok, "build_ok": build.ok, "suite_ran": suite_ran,
-            "failing_tests": failing[:20], "regressed_tests": regressions[:20], "silent_tests": silent}
+            "failing_tests": failing[:20], "regressed_tests": regressions[:20], "silent_tests": silent,
+            "failing_all": failing[:200]}
     feedback = ""
     if not lint.ok:
         feedback += "Lint errors:\n" + lint.output[-1200:] + "\n\n"
@@ -1072,6 +1075,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard) -> None:
         sha = git.commit(ws, f"feat(partial): {task.title} (task {task.id}; {info['failing']} new test(s) failing)")
         task.sha, task.status = sha, "unverified"
         sup.state.green_sha = sha or git.head(ws)       # later reverts must not undo pushed work (run fc61)
+        mark_known_failing(sup, role, task.id, info.get("failing_all") or info.get("failing_tests") or [])
         log.emit("task_partial", phase="build", task=task.id, failing=info["failing"], sha=sha)
         sup.save()
         sup.push_progress(f"task {task.id} partial (existing tests pass)")
@@ -1309,6 +1313,19 @@ def _fixer_feedback(sup, task, pdir: Path, feedback: str, edits) -> str | None:
         return None
     return (f"The code does not compile/lint. Cause: {out.get('cause', '')}\nDo exactly this: {out['instruction']}"
             f"\n\nThe errors:\n{errors[:1500]}")
+
+
+def mark_known_failing(sup, role: str, task_id: int, tests: list[str]) -> None:
+    """A partial task's failing new tests: later tasks' gates ignore them (they would otherwise fail every later task
+    of the part), and the end-of-run pass knows which task they belong to."""
+    known = sup.state.extra.setdefault("known_failing", {}).setdefault(role, [])
+    known += [t for t in tests if t not in known]
+    owners = sup.state.extra.setdefault("known_failing_task", {})
+    for t in tests:
+        owners[f"{role}:{t}"] = task_id
+    sup.log.emit("guard", phase="build", task=task_id, guard="known failing",
+                 what=f"{len(tests)} new test(s) of this partial task marked known-failing: later tasks are not "
+                      f"blocked by them; they are tried again at the end")
 
 
 def _partial_ok(info: dict) -> bool:

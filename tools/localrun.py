@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import time
@@ -62,6 +63,9 @@ def start_and_check(part_dir: Path, profile: dict, pid_file: Path, wait_s: int |
     pid_file.write_text(str(p.pid), encoding="utf-8")
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
+        for said in _ports_said(part_dir / ".factory" / "app.log"):
+            if said not in candidates:              # the app chose its own port (API_PORT=4000, rerun 041f, 14 Dec)
+                candidates.append(said)
         if p.poll() is not None:
             return Health(False, reason=f"the app exited with code {p.returncode}",
                           logs=_tail(part_dir / ".factory" / "app.log"))
@@ -81,6 +85,20 @@ def start_and_check(part_dir: Path, profile: dict, pid_file: Path, wait_s: int |
     stop(pid_file)
     return Health(False, reason=f"no 200 from {profile.get('health')} within {wait_s}s",
                   logs=_tail(part_dir / ".factory" / "app.log"))
+
+
+LISTEN_RX = re.compile(r"(?:listening|running|started|ready|serving|available|local:)[^\n]{0,40}?"
+                       r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])"
+                       r":(\d{2,5})", re.I)
+
+
+def _ports_said(log: Path) -> list[int]:
+    """Ports the app says it listens on ("Server listening at http://127.0.0.1:4000"): an app that ignores PORT."""
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")[-6000:]
+    except OSError:
+        return []
+    return list(dict.fromkeys(int(m.group(1)) for m in LISTEN_RX.finditer(text)))
 
 
 def stop(pid_file: Path) -> None:

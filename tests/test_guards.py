@@ -13,7 +13,8 @@ def test_invented_text_is_removed_but_real_texts_stay(tmp_path):
     spec = 'Every product shows a badge: "Out of stock" when stock is 0.'
     out, notes = invented_texts(reqs, spec, tmp_path)
     texts = {c["id"]: c["text"] for c in out["criteria"]}
-    assert "No products found" not in texts["AC-13"] and "suitable text" in texts["AC-13"]
+    # kept as an example, never as an exact text to assert (rerun 041f: replacing it lost the meaning)
+    assert texts["AC-13"].endswith('"No products found" (example wording; the exact text is free)')
     assert '"No products yet."' in texts["AC-2"] and '"Out of stock"' in texts["AC-5"]
     assert '"validation_error"' in texts["AC-7"]
     assert len(notes) == 1 and "AC-13" in notes[0]

@@ -109,3 +109,19 @@ def test_an_earlier_runs_database_is_stopped_but_nothing_else(tmp_path, monkeypa
     assert ran == ["docker compose -p r-20261212-121233-fc61 down"]          # only the factory run's container
     assert said[0][0] == "notice" and "fc61" in said[0][1]["what"]
     assert said[1][0] == "error" and "somebody-pg" in said[1][1]["error"]
+
+
+def test_the_port_the_app_prints_is_checked(tmp_path):
+    from tools.localrun import _ports_said
+    log = tmp_path / "app.log"
+    log.write_text('{"msg":"Server listening at http://127.0.0.1:4000"}\n  Local:   http://localhost:5173/\n')
+    assert _ports_said(log) == [4000, 5173]
+    assert _ports_said(tmp_path / "none.log") == []
+
+
+def test_invented_text_keeps_its_meaning():
+    from core import guards
+    reqs = {"criteria": [{"id": "AC-9", "text": 'An "Edit plan" mode can be entered.'}]}
+    out, notes = guards.invented_texts(reqs, "the planner can change the plan", None)
+    assert out["criteria"][0]["text"] == 'An "Edit plan" (example wording; the exact text is free) mode can be entered.'
+    assert notes and "example wording" in notes[0]

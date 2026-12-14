@@ -639,7 +639,7 @@ def _write_task_tests(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, crit
                               "@testing-library/jest-dom is not set up in this project")
             check = _check_tests(pdir, prof, test_files, task.files)
             if check is None or check.ok:
-                bad_calls = _bad_calls(pdir, task, test_files, sup.rd)
+                bad_calls = _bad_calls(pdir, task, test_files, getattr(sup, "rd", None))
                 if bad_calls:
                     log.emit("guard", phase="build", task=task.id, guard="test calls checked",
                              what=f"{len(bad_calls)} call(s) in the new tests cannot work on the app as it is"
@@ -1172,7 +1172,11 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
     if no_edit:                                     # the last attempt wrote nothing: there is no code to keep
         git.revert_to(ws, sup.state.green_sha or task_base)
         task.status = "stuck"
-        task.stuck_reason = "the builder changed no code on its last attempt (timed out or reply cut off)"
+        wanted = builder_mod.WANTED.get(task.id) or []
+        task.stuck_reason = ("the builder changed no code on its last attempt: the model kept asking for files ("
+                             + ", ".join(wanted) + "); the prompt with them may be too large for the models in the "
+                             "chain" if wanted else
+                             "the builder changed no code on its last attempt (timed out or reply cut off)")
         log.emit("revert", phase="build", task=task.id, sha=sup.state.green_sha)
         log.emit("stuck", phase="build", task=task.id, reason=task.stuck_reason)
     elif not info:
@@ -1332,7 +1336,7 @@ def _test_doctor(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria:
     tfiles, ttitle = list(getattr(task, "files", []) or []), str(getattr(task, "title", "") or "")
     app = "\n\n".join(x for x in (_test_helpers(pdir, 2000), tc.route_index(pdir, tfiles, 1800),
                                    tc.tests_by_content(pdir, tfiles, ttitle, limit=2000, max_files=1)) if x)
-    before_bad = len(_bad_calls(pdir, task, [file], sup.rd))
+    before_bad = len(_bad_calls(pdir, task, [file], getattr(sup, "rd", None)))
     before_fail = sum(1 for t in info.get("failing_tests") or [] if _test_in_file(t, file))
     try:
         out = run_agent("test_doctor", {"criteria": "\n".join(f"- {c['id']}: {c['text']}" for c in criteria),
@@ -1355,7 +1359,7 @@ def _test_doctor(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria:
         return False
     # the fix must make things better, never just different (fc61: the doctor swapped a working route for one that
     # does not exist, 2 failing before and after, and task 2 then copied that test)
-    after_bad = len(_bad_calls(pdir, task, [file], sup.rd))
+    after_bad = len(_bad_calls(pdir, task, [file], getattr(sup, "rd", None)))
     after = run_step(pdir, prof, "test_one", [file]) if prof.get("test_one") else None
     after_fail = sum(1 for t, ok in (after.tests if after else {}).items() if not ok and _test_in_file(t, file))
     better = after_bad < before_bad or (after is not None and after.tests and after_fail < before_fail)
@@ -1510,7 +1514,7 @@ def end_pass(sup, ws: Path, parts: dict, guard: Guard) -> None:
             _end_done(sup, task, "its tests pass now (a later task added what was missing)")
             continue
         criteria = _criteria(sup, task.criteria)
-        evidence = _bad_calls(pdir, task, files, sup.rd)
+        evidence = _bad_calls(pdir, task, files, getattr(sup, "rd", None))
         if not evidence and _all_unreachable(now.output, {"failing_tests": still}):
             evidence = ["every failing call got 404/401 back"]
         if evidence and _time_for_attempt(guard):

@@ -62,8 +62,11 @@ def invented_texts(reqs: dict, spec: str, ws: Path | None) -> tuple[dict, list[s
             inner = m.group(1).strip()
             if _looks_like_code(inner) or inner.lower().rstrip(".!") in known:
                 continue
-            new = new.replace(m.group(0), "a suitable text (exact wording is free)")
-            notes.append(f"{c.get('id')}: invented text \"{inner}\" removed (not in the problem or the codebase)")
+            # keep the meaning, drop the exactness: "An "Edit plan" mode" became "An a suitable text (exact wording
+            # is free) mode" before (rerun 041f, 14 Dec), and nobody could tell what to build
+            new = new.replace(m.group(0), f"{m.group(0)} (example wording; the exact text is free)", 1)
+            notes.append(f"{c.get('id')}: invented text \"{inner}\" marked as example wording (not in the problem "
+                         "or the codebase)")
         c["text"] = new
     return reqs, notes
 

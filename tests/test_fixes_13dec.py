@@ -269,7 +269,7 @@ def test_raw_url_and_missing_routes_are_found(tmp_path):
 def test_bad_calls_send_the_tests_back_once(monkeypatch, tmp_path):
     build_loop, calls, pdir, prof = _setup_writer(monkeypatch, tmp_path, pass_before=False)
     seen = []
-    monkeypatch.setattr(build_loop, "_bad_calls", lambda p, t, f: (seen.append(1) or ["POST /x: no such route"]))
+    monkeypatch.setattr(build_loop, "_bad_calls", lambda p, t, f, *a: (seen.append(1) or ["POST /x: no such route"]))
     sup = _fake_sup(tmp_path)
     files = build_loop._write_task_tests(sup, pdir, pdir, prof, _task(), [{"id": "AC-1", "text": "x"}], "")
     assert calls["writer"] == 2 and "cannot work on the app" in calls["feedback"]
@@ -293,7 +293,7 @@ def _doctor_setup(monkeypatch, tmp_path, new_content, after_tests):
     base_sha = _commit_all(ws)
     monkeypatch.setattr(base, "run_agent", lambda *a, **k: {"verdict": "test", "why": "w", "content": new_content})
     monkeypatch.setattr(build_loop, "_check_tests", lambda *a, **k: None)
-    monkeypatch.setattr(build_loop, "_bad_calls", lambda p, t, f: ["bad"] if "OLD" in (p / f[0]).read_text() else [])
+    monkeypatch.setattr(build_loop, "_bad_calls", lambda p, t, f, *a: ["bad"] if "OLD" in (p / f[0]).read_text() else [])
     monkeypatch.setattr(build_loop, "run_step", lambda *a, **k: build_loop.StepResult(ok=True, tests=after_tests))
     info = {"failing_tests": ["test/task_1.test.ts::a", "test/task_1.test.ts::b"]}
     sup = _fake_sup(tmp_path)

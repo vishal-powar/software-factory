@@ -37,9 +37,16 @@ def run(sup, ws: Path) -> dict:
             pdir, prof = dst / x["dir"], x["profile"]
             build = run_step(pdir, prof, "build") if installed[x["dir"]] else None
             tests = run_step(pdir, prof, "test") if installed[x["dir"]] else None
+            retried = False
+            if tests is not None and not tests.ok:      # once more: rerun 041f's frontend showed 0/4 here and 9/9
+                tests, retried = run_step(pdir, prof, "test"), True     # on the same clone later (a busy machine)
             r = {"install": installed[x["dir"]], "build": bool(build and build.ok),
                  "tests": f"{tests.passed}/{tests.total}" if tests and tests.tests else
                           ("ok" if tests and tests.ok else "failed")}
+            if retried:
+                r["retried"] = True
+            if tests is not None and not tests.ok:      # the evidence, so a failure here can be read afterwards
+                r["output"] = (tests.output or "")[-1200:]
             out["parts"][x["role"]] = r
             ok_all = ok_all and r["install"] and r["build"] and (tests is not None and tests.ok)
         out["ok"] = ok_all

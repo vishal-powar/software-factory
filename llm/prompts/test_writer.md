@@ -16,7 +16,8 @@ Rules:
   fields, field types and seed data (e.g. how many copies a seeded item has before you use it up).
 - The existing tests below describe behaviour that must stay true. Never write a test that contradicts them
   (same texts, messages, labels and outputs). Do not assert exact texts the criteria do not give: when a criterion
-  says "a clear message", check that some message is shown, not its wording.
+  says "a clear message", check that some message is shown, not its wording. A text marked "(example wording; the
+  exact text is free)" is never asserted exactly: find the element by its role, or by a loose match.
 - Write TWO sets:
   "files": the visible tests the developer will see;
   "held_back": 1-2 extra tests for the same criteria, checking them in a different way (other inputs, other data).

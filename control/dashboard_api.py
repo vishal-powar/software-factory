@@ -998,3 +998,40 @@ def api_git_test(body: GitTestBody, request: Request) -> dict:
     _local_only(request)
     from core import git_settings
     return git_settings.test(body.repo)
+
+
+@router.post("/git/login")
+def api_git_login(request: Request) -> dict:
+    """Browser sign-in for the GitHub CLI: returns the one-time code to enter at github.com/login/device."""
+    _local_only(request)
+    from core import git_settings
+    try:
+        return git_settings.start_login()
+    except ValueError as e:
+        raise _bad(e) from None
+
+
+@router.get("/git/login")
+def api_git_login_state(request: Request) -> dict:
+    _local_only(request)
+    from core import git_settings
+    return git_settings.login_state()
+
+
+@router.delete("/git/login")
+def api_git_login_cancel(request: Request) -> dict:
+    _local_only(request)
+    from core import git_settings
+    git_settings.cancel_login()
+    return {"ok": True}
+
+
+@router.post("/git/use-gh")
+def api_git_use_gh(request: Request) -> dict:
+    """git uses the GitHub CLI's login for github.com (gh auth setup-git): only on an explicit click."""
+    _local_only(request)
+    from core import git_settings
+    try:
+        return {"git_helper": git_settings.use_gh_for_git()}
+    except ValueError as e:
+        raise _bad(e) from None

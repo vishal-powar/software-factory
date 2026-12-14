@@ -260,13 +260,15 @@
     const t = d.token;
     $('setBody').innerHTML = `
       <p class="set-lead">The factory clones the repo you give it, commits each green task and, only when a run is told to,
-      pushes its branch. A GitHub token lets it do that for private repos without a login prompt. It is written to
-      <code>.env</code> (git-ignored), sent only to GitHub as a header, never put in a remote URL, and shown here only by its
-      last 4 characters. Without a token, git uses this machine's own login (Git Credential Manager, <code>gh auth</code>).</p>
+      pushes its branch. It uses this machine's own GitHub login, so most machines need nothing here. A token is only for
+      machines without one.</p>
+      ${loginCard(d)}
       <div class="set-card">
-        <div class="set-card-head"><div><h3>GitHub token</h3><small class="set-muted">Stored as <code>${esc(t.env)}</code></small></div>
+        <div class="set-card-head"><h3>Or: a GitHub token</h3>
           <div class="set-row-actions">${t.set ? `<span class="set-badge ok">set …${esc(t.last4)}</span>
             <button type="button" class="btn btn-ghost btn-sm set-danger" id="gitDel">Delete</button>` : '<span class="set-badge">not set</span>'}</div></div>
+        <small class="set-muted">Optional. Stored as <code>${esc(t.env)}</code> in <code>.env</code> (git-ignored), sent only to GitHub as a
+          header, shown here only by its last 4 characters. When set, it is used instead of the login above.</small>
         <form class="set-keyform" id="gitTokForm" autocomplete="off">
           <label for="gitTok" class="set-sr">GitHub token</label>
           <input id="gitTok" type="password" placeholder="${t.set ? 'Replace the token' : 'Paste a token (github_pat_… or ghp_…)'}" autocomplete="new-password" spellcheck="false">
@@ -283,7 +285,7 @@
           <input id="gitRepo" placeholder="owner/name or https://github.com/owner/name" spellcheck="false">
           <button type="submit" class="btn btn-primary btn-sm">Test</button>
         </form>
-        <small class="set-muted">Checks who the token belongs to, and whether it can read and push that repo. Without a token, whether this machine's own git login can read it.</small>
+        <small class="set-muted">Checks which account is used (the token, else the GitHub CLI login) and whether it can read and push that repo.</small>
         <ul class="set-results" id="gitResult" aria-live="polite"></ul>
       </div>
       <div class="set-card">
@@ -337,6 +339,65 @@
       renderGit();
     });
     $('gitToRun').addEventListener('click', (ev) => { ev.preventDefault(); show('run'); });
+    bindLogin(d);
+  }
+
+  function loginCard(d) {
+    const gh = d.gh || {};
+    const accounts = (gh.accounts || []).map((a) => `<b>${esc(a.name)}</b>${a.active ? ' (active)' : ''}`).join(', ');
+    const helper = d.git_helper || 'nothing set up (git will ask)';
+    const lg = d.login || {};
+    const pending = lg.running && lg.code;
+    return `<div class="set-card" id="ghCard">
+      <div class="set-card-head"><div><h3>GitHub login on this machine</h3>
+        <small class="set-muted">No token needed: the GitHub CLI keeps the login in the system keyring.</small></div>
+        ${gh.active ? '<span class="set-badge ok">signed in</span>' : '<span class="set-badge">not signed in</span>'}</div>
+      <table class="set-table"><tbody>
+        <tr><td>GitHub CLI</td><td>${!gh.installed ? 'not installed (<a href="https://cli.github.com" target="_blank" rel="noopener noreferrer">get it</a>)'
+          : accounts ? 'signed in as ' + accounts : 'installed, not signed in'}</td></tr>
+        <tr><td>git uses</td><td>${esc(helper)}</td></tr>
+      </tbody></table>
+      ${pending ? `<div class="set-login" role="status">
+          <p>Enter this code on GitHub, then approve:</p>
+          <div class="set-code">${esc(lg.code)}</div>
+          <div class="set-row-actions"><a class="btn btn-primary btn-sm" href="${esc(lg.url)}" target="_blank" rel="noopener noreferrer">Open github.com/login/device</a>
+            <button type="button" class="btn btn-ghost btn-sm" id="ghCancel">Cancel</button></div>
+          <small class="set-muted">Waiting for GitHub… this updates by itself.</small></div>`
+        : gh.installed ? `<div class="set-row-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="ghLogin">${gh.active ? 'Sign in another account' : 'Sign in with GitHub'}</button>
+          ${gh.active && d.git_helper !== 'GitHub CLI' ? '<button type="button" class="btn btn-ghost btn-sm" id="ghGit">Let git use this login</button>' : ''}</div>
+          <small class="set-muted">Sign in opens a one-time code for github.com. "Let git use this login" runs <code>gh auth setup-git</code>
+          (changes this machine's git settings for github.com).</small>` : ''}
+    </div>`;
+  }
+
+  let loginPoll = 0;
+  function bindLogin(d) {
+    clearInterval(loginPoll);
+    if ($('ghLogin')) $('ghLogin').addEventListener('click', async (ev) => {
+      ev.target.disabled = true; ev.target.textContent = 'Starting…';
+      try { const r = await api('POST', '/api/git/login'); window.open(r.url, '_blank', 'noopener'); }
+      catch (e) { toast('Sign-in did not start: ' + esc(e.message), 'bad'); }
+      renderGit();
+    });
+    if ($('ghCancel')) $('ghCancel').addEventListener('click', async () => { await api('DELETE', '/api/git/login').catch(() => {}); renderGit(); });
+    if ($('ghGit')) $('ghGit').addEventListener('click', async () => {
+      if (!confirm('Set git on this machine to use the GitHub CLI login for github.com (gh auth setup-git)?')) return;
+      try { const r = await api('POST', '/api/git/use-gh'); toast('git now uses: ' + esc(r.git_helper || 'GitHub CLI'), 'ok'); }
+      catch (e) { toast('Not changed: ' + esc(e.message), 'bad'); }
+      renderGit();
+    });
+    if ((d.login || {}).running) {
+      loginPoll = setInterval(async () => {
+        if (current !== 'git' || !$('ghCard')) { clearInterval(loginPoll); return; }
+        const st = await getJSON('/api/git/login').catch(() => ({}));
+        if (!st.running) {
+          clearInterval(loginPoll);
+          toast(st.done ? 'Signed in to GitHub' : 'Sign-in did not finish (cancelled or the code expired)', st.done ? 'ok' : 'bad');
+          renderGit();
+        }
+      }, 3000);
+    }
   }
 
   // ---------------------------------------------------------------- models & chains

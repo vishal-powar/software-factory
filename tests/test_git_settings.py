@@ -133,3 +133,70 @@ def test_runs_do_not_push_unless_chosen():
     html = (ROOT / "ui" / "themes" / "default" / "index.html").read_text(encoding="utf-8")
     first = re.search(r'<select id="optPush">\s*<option value="([^"]*)"', html)
     assert first and first.group(1) == ""            # the first option (the one shown) is No
+
+
+GH_STATUS = """github.com
+  ✓ Logged in to github.com account first-user (keyring)
+  - Active account: true
+  - Git operations protocol: https
+  - Token: gho_************************************
+
+  ✓ Logged in to github.com account second-user (keyring)
+  - Active account: false
+"""
+
+
+def _fake_run(stdout_by_cmd):
+    def run(cmd, *a, **k):
+        key = " ".join(cmd[:3])
+        return subprocess.CompletedProcess(cmd, 0, stdout_by_cmd.get(key, ""), "")
+    return run
+
+
+def test_the_machines_github_login_is_shown_without_a_token(local, monkeypatch):
+    monkeypatch.setattr(gs.shutil, "which", lambda name: "gh")
+    monkeypatch.setattr(subprocess, "run", _fake_run({"gh auth status": GH_STATUS, "git config --get-all": "manager\n"}))
+    st = gs.status()
+    assert st["gh"] == {"installed": True, "active": "first-user",
+                        "accounts": [{"name": "first-user", "active": True}, {"name": "second-user", "active": False}]}
+    assert st["git_helper"] == "Git Credential Manager" and "gho_" not in str(st)
+    monkeypatch.setattr(gs.shutil, "which", lambda name: None)
+    assert gs.gh_accounts() == {"installed": False, "accounts": [], "active": ""}
+
+
+def test_access_test_uses_the_github_cli_login_when_there_is_no_token(local, monkeypatch):
+    monkeypatch.setattr(gs.shutil, "which", lambda name: "gh")
+    monkeypatch.setattr(subprocess, "run", _fake_run({"gh auth status": GH_STATUS, "gh api repos/owner/app": "true\n"}))
+    r = gs.test("owner/app")
+    assert r["ok"] and "no token: using the GitHub CLI login (first-user)" in r["lines"]
+    assert "owner/app: read yes, push yes" in r["lines"]
+
+
+def test_browser_sign_in_gives_the_one_time_code(local, monkeypatch):
+    import io
+
+    class FakeProc:
+        def __init__(self, *a, **k):
+            self.args, self.rc = a[0], None
+            self.stdout = io.StringIO("! One-time code (AB12-CD34) copied to clipboard\n"
+                                      "Open this URL to continue in your web browser: https://github.com/login/device\n")
+
+        def poll(self):
+            return self.rc
+
+        def kill(self):
+            self.rc = -9
+    monkeypatch.setattr(gs.shutil, "which", lambda name: "gh")
+    monkeypatch.setattr(subprocess, "Popen", FakeProc)
+    r = gs.start_login()
+    assert r == {"code": "AB12-CD34", "url": "https://github.com/login/device", "running": True}
+    proc = gs._login["proc"]
+    assert proc.args[:4] == ["gh", "auth", "login", "--web"]
+    assert gs.start_login()["code"] == "AB12-CD34"                 # a second click shows the same code
+    proc.rc = 0                                                    # approved on GitHub: gh exits 0
+    assert gs.login_state()["done"] is True
+    gs.cancel_login()
+    assert gs.login_state() == {"running": False, "done": False}
+    monkeypatch.setattr(gs.shutil, "which", lambda name: None)
+    with pytest.raises(ValueError):
+        gs.start_login()

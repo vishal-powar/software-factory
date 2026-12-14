@@ -73,7 +73,8 @@ price_table_usd_per_million:   # "equivalent cost" for the report; free models r
   default: {input: 0.15, output: 0.60}
 
 addons:                     # optional add-ons started with every run (each does nothing without its settings in .env)
-  issues: true              # GitHub issues as new stories (polls every open issue of the run's repo)
+  issues: false             # GitHub issues as new stories: polls the run's repo, turns EVERY open issue into a change
+                            # request and comments on it. Off by default; per run: start option issues=yes (start form)
 
 control:
   port: 8080

@@ -1097,6 +1097,7 @@ $('startGo').addEventListener('click', () => whileSending($('startGo'), 'Startin
     database: $('optDatabase').value, auth: $('optAuth').value,
     minutes: $('optMinutes').value, max_attempts: $('optAttempts').value,
     deadline: $('optDeadline').value.trim(), push: $('optPush').value, ui_library: $('optUiLibrary').value,
+    issues: $('optIssues').value,
   };
   const r = await post('/api/start', { repo: $('repo').value, problem: $('problemInput').value, options });
   if (!r.ok) { $('startMsg').textContent = r.error; return; }

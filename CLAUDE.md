@@ -98,7 +98,8 @@ Added on 13-14 Dec (beyond the list):
   shown as last 4 only), models & chains (`config/local.yaml`, git-ignored; `core/local_models.py`).
 - Removed and kept outside the repo: the Factory Floor add-on (`C:\work\factory-floor-addon`) and Sunset UI support
   (`C:\work\sunset-ui-addon`), each with INTEGRATE.md. The only add-on left is the GitHub issues poller
-  (`addons.issues`).
+  (`addons.issues`): off by default since 14 Dec (it comments on every open issue); per run, the start form's
+  "GitHub issues as change requests" or `--option issues=yes`.
 
 ## Useful facts
 

@@ -85,8 +85,9 @@ def fields() -> list[dict]:
          "choices": ["mock", "oidc", "none"], "hint": "New apps, when the problem does not say."},
         {"path": "factory.defaults.push", "label": "Push by default", "type": "bool",
          "hint": "Preselects \"Push branch at the end\" on the start form. Off: runs push only when you choose it."},
-        {"path": "factory.addons.issues", "label": "GitHub issues poller", "type": "bool",
-         "hint": "New issues on the run's repo become change requests while a run is going (needs GITHUB_TOKEN)."},
+        {"path": "factory.addons.issues", "label": "GitHub issues as change requests", "type": "bool",
+         "hint": "Default for the start form's switch. On: every open issue on the run's GitHub repo becomes a change "
+                 "request and gets a comment (needs a GitHub login)."},
         {"path": "factory.control.team_display", "label": "Team name", "type": "text", "min": 1, "max": 40,
          "hint": "Shown on the control screen and in the report."},
     ]

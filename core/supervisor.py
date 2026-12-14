@@ -319,8 +319,12 @@ class Supervisor:
         present and never allowed to break the run. (The Factory Floor reporter was removed after the contest; it
         is kept outside the repo with instructions to add it back.)"""
         addons = config("factory").get("addons") or {}
+        opts = self._options()
         for mod, args in (("core.issues", (self.rd, self.state.extra.get("repo"))),):
-            if addons.get(mod.split(".")[-1], True) is False:       # e.g. addons: {issues: false}
+            name = mod.split(".")[-1]
+            wanted = str(opts.get(name, "")).strip().lower()         # start option (issues=yes|no) wins
+            on = wanted in ("yes", "true", "1") if wanted else addons.get(name, False) is True
+            if not on:                               # off unless asked: it acts on GitHub (comments on issues)
                 continue
             try:
                 import importlib

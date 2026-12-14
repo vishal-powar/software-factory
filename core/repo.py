@@ -663,10 +663,40 @@ def _imports_of(pdir: Path, rel: str) -> list[str]:
             for seg in target.split("/"):
                 parts = parts[:-1] if seg == ".." else parts + ([seg] if seg not in (".", "") else [])
             t = "/".join(parts)
-            for cand in (t, t + ".js", t + ".ts", t + ".jsx", t + ".tsx", t + "/index.js", t + "/index.ts"):
+            # TypeScript ESM imports name the compiled file: "./routes/activity.js" is src/routes/activity.ts
+            ts = re.sub(r"\.(m?)js(x?)$", r".\1ts\2", t) if re.search(r"\.m?jsx?$", t) else ""
+            for cand in (t, t + ".js", t + ".ts", t + ".jsx", t + ".tsx", t + "/index.js", t + "/index.ts",
+                         *([ts] if ts else [])):
                 if (pdir / cand).is_file():
                     out.append(cand)
                     break
+    return out
+
+
+def registration_files(pdir: Path, task_files: list[str], limit: int = 2, max_bytes: int = 12000) -> list[str]:
+    """Existing files a task must EDIT besides the new files it lists: where the new file's siblings are wired in.
+    A new src/routes/autoPlan.ts is useless until the file that registers src/routes/activity.ts registers it too
+    (rerun 041f, 14 Dec: the task listed only new files, Aider asked for app.ts and the schema mid-call and the
+    request grew past the model's limit). Found by code: the files that import a sibling of the new file."""
+    own, out = set(task_files), []
+    new = [f for f in task_files if not (pdir / f).exists() and (pdir / f).parent.is_dir() and Path(f).suffix]
+    if not new:
+        return []
+    sources = [r for r in walk(pdir) if re.search(r"\.(py|[cm]?[jt]sx?)$", r)
+               and not re.search(r"(^|/)(tests?|__tests__|spec)/|\.(test|spec)\.", r)]
+    imports = {r: set(_imports_of(pdir, r)) for r in sources}
+    for f in new:
+        sibs = {x.relative_to(pdir).as_posix() for x in (pdir / f).parent.iterdir()
+                if x.is_file() and x.suffix == Path(f).suffix and x.name not in ("index.ts", "index.js", "__init__.py")}
+        need = len(sibs) if len(sibs) <= 2 else len(sibs) // 2 + 1        # more than half the folder
+        # a registry imports most of the folder (app.ts imports every route module), and is one of very few that
+        # do; a helper folder such as lib/ is imported half-way by every route: nothing there to register
+        hubs = [r for r in sources if r not in sibs and len(sibs & imports[r]) >= need]
+        if not hubs or len(hubs) > 2:
+            continue
+        for r in hubs:
+            if r not in own and r not in out and len(out) < limit and (pdir / r).stat().st_size <= max_bytes:
+                out.append(r)
     return out
 
 

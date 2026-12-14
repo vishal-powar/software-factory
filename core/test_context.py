@@ -194,16 +194,18 @@ def test_calls(text: str) -> list[tuple[str, str, str]]:
     return out
 
 
-def call_problems(text: str, pdir: Path, task_files: list[str], title: str, helpers: str = "") -> list[str]:
+def call_problems(text: str, pdir: Path, task_files: list[str], title: str, helpers: str = "",
+                  planned: list[tuple[str, str]] | None = None) -> list[str]:
     """Calls in a new test that cannot work on the app as it is, before anything is built:
     - a raw call without the mount prefix (e.g. /api) while the project's helper adds it (fc61: every setup -> 404);
     - a call to a route that does not exist with that method, and is not plausibly the task's new route.
+    planned: [(METHOD, path)] the API contract plans (routes a task will add: never a problem).
     Returns one line per problem, for the test writer."""
     by_file, prefixes = routes(pdir)
     if not by_file:
         return []
     known = [r.split(" ", 1) for rs in by_file.values() for r in rs]
-    keys = keywords(task_files, title)
+    keys = {k.replace("-", "").replace("_", "") for k in keywords(task_files, title)}
     helper_adds = bool(re.search(r"/api\$\{|`\$\{?prefix|['\"]/api['\"]\s*\+", helpers)) or bool(prefixes and helpers)
     problems = []
     for kind, method, raw_path in test_calls(text):
@@ -214,15 +216,18 @@ def call_problems(text: str, pdir: Path, task_files: list[str], title: str, help
                             f"gets 404. Use the project's test helper (it adds the prefix and the login token).")
             continue
         rel = path[len(pre):] or "/" if pre else path
+        if any(m in (method, "ANY") and (_matches(p, rel) or _matches(p, path)) for m, p in planned or []):
+            continue                                   # the contract plans this route: a task adds it
+        flat = re.sub(r"[-_]", "", rel.lower())        # auto-plan matches autoPlan.ts
         same_path = [m for m, r in known if _matches(r, rel) or _matches(r, path)]
         if method in same_path or "ANY" in same_path:
             continue
-        new_route = any(k in rel.lower() for k in keys) and not same_path
+        new_route = any(k in flat for k in keys) and not same_path
         if new_route:
             continue                                   # most likely the route this task builds
         if same_path:
             problems.append(f"{method} {raw_path}: this route exists only as {', '.join(sorted(set(same_path)))}; "
                             f"unless this task adds {method} there, set up data with the routes that exist.")
-        elif not any(k in rel.lower() for k in keys):
+        elif not any(k in flat for k in keys):
             problems.append(f"{method} {raw_path}: no such route in the code (see ROUTES THE CODE DEFINES).")
     return list(dict.fromkeys(problems))

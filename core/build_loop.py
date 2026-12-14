@@ -57,7 +57,8 @@ def _tool_of(cmd) -> str | None:
     if not cmd:
         return None
     for part in re.split(r"&&|\|\||;|\|", str(cmd)):
-        words = [w for w in part.strip().split() if "=" not in w.split("/")[0] or w.startswith("-")]
+        part = part.strip().strip("()").strip()          # "(pnpm run typecheck) && (pnpm run build)": a subshell
+        words = [w for w in part.split() if "=" not in w.split("/")[0] or w.startswith("-")]
         if words and words[0].strip('"') not in SHELL_WORDS:
             return words[0].strip('"').strip("'")
     return None
@@ -344,17 +345,22 @@ def _passing_too_early(sup, task: st.Task, results: dict[str, bool]) -> list[str
     return [t for t, ok in results.items() if ok and not any(names_criterion(t, c) for c in keep)]
 
 
-def _bad_calls(pdir: Path, task: st.Task, files: list[str]) -> list[str]:
+def _bad_calls(pdir: Path, task: st.Task, files: list[str], rd: Path | None = None) -> list[str]:
     """Calls in the new tests that cannot work on the existing app (raw URL without the /api prefix the helpers add,
     a route that does not exist with that method). Read from the files: no model call, no test run."""
     from core import test_context as tc
     try:
         helpers = _test_helpers(pdir)
+        planned = []
+        if rd is not None:
+            from core import contract
+            planned = contract.routes(rd)
         out: list[str] = []
         for rel in files:
             if (pdir / rel).is_file():
                 out += tc.call_problems((pdir / rel).read_text(encoding="utf-8", errors="replace"), pdir,
-                                        list(getattr(task, "files", []) or []), str(getattr(task, "title", "")), helpers)
+                                        list(getattr(task, "files", []) or []), str(getattr(task, "title", "")), helpers,
+                                        planned)
         return list(dict.fromkeys(out))
     except Exception:  # noqa: BLE001 - a check, never a reason to stop
         return []
@@ -545,6 +551,12 @@ def build_all(sup) -> None:
             sup.log.emit("stuck", phase="build", task=task.id, reason=task.stuck_reason)
             sup.save()
             continue
+        by_id = {t.id: t for t in sup.state.tasks}
+        soft_failed = [d for d in task.soft_depends_on if d in by_id and by_id[d].status in ("stuck", "dropped")]
+        if soft_failed:                      # a screen on an endpoint that failed: built against the API contract
+            sup.log.emit("notice", phase="build", task=task.id,
+                         what=f"task(s) {', '.join(map(str, soft_failed))} of the other part did not finish; this task "
+                              "is built and tested against the API contract (its tests mock the API)")
         if task.part not in parts:
             task.status, task.stuck_reason = "stuck", f"no template for the {task.part} yet"
             sup.log.emit("stuck", phase="build", task=task.id, reason=task.stuck_reason)
@@ -627,7 +639,7 @@ def _write_task_tests(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, crit
                               "@testing-library/jest-dom is not set up in this project")
             check = _check_tests(pdir, prof, test_files, task.files)
             if check is None or check.ok:
-                bad_calls = _bad_calls(pdir, task, test_files)
+                bad_calls = _bad_calls(pdir, task, test_files, sup.rd)
                 if bad_calls:
                     log.emit("guard", phase="build", task=task.id, guard="test calls checked",
                              what=f"{len(bad_calls)} call(s) in the new tests cannot work on the app as it is"
@@ -948,6 +960,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
     best = None                             # (snapshot sha, task_base it was made on, gate info)
     repeats, last_hash, avoid = 0, None, None   # the same failure twice in a row -> another builder model
     prefer = None                               # a model a person asked for in a hint (core/hints.py)
+    told_must: list[str] = []                   # existing files added for the builder, last reported
     while attempt < max_attempts:
         attempt += 1
         sup.check_control()
@@ -974,6 +987,16 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
         sup.save()
         log.emit("station", phase="build", task=task.id, station="build", attempt=attempt)
         files = task.files + test_files + [f for f in task.update_tests if (pdir / f).exists()]
+        if sup.existing_repo:                       # existing files the change must edit, counted by the size check
+            from core import repo
+            must = [f for f in repo.registration_files(pdir, task.files) + builder_mod.WANTED.get(task.id, [])
+                    if f not in files and (pdir / f).is_file()]
+            if must:
+                if must != told_must:
+                    log.emit("notice", phase="build", task=task.id,
+                             what="builder also edits (existing files this change needs): " + ", ".join(must))
+                    told_must = must
+                files = files + must
         read = []
         conv_call = conventions
         if role == "frontend":                      # builder only: the design brief + polish bar (core/design.py)
@@ -1309,7 +1332,7 @@ def _test_doctor(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria:
     tfiles, ttitle = list(getattr(task, "files", []) or []), str(getattr(task, "title", "") or "")
     app = "\n\n".join(x for x in (_test_helpers(pdir, 2000), tc.route_index(pdir, tfiles, 1800),
                                    tc.tests_by_content(pdir, tfiles, ttitle, limit=2000, max_files=1)) if x)
-    before_bad = len(_bad_calls(pdir, task, [file]))
+    before_bad = len(_bad_calls(pdir, task, [file], sup.rd))
     before_fail = sum(1 for t in info.get("failing_tests") or [] if _test_in_file(t, file))
     try:
         out = run_agent("test_doctor", {"criteria": "\n".join(f"- {c['id']}: {c['text']}" for c in criteria),
@@ -1332,7 +1355,7 @@ def _test_doctor(sup, ws: Path, pdir: Path, prof: dict, task: st.Task, criteria:
         return False
     # the fix must make things better, never just different (fc61: the doctor swapped a working route for one that
     # does not exist, 2 failing before and after, and task 2 then copied that test)
-    after_bad = len(_bad_calls(pdir, task, [file]))
+    after_bad = len(_bad_calls(pdir, task, [file], sup.rd))
     after = run_step(pdir, prof, "test_one", [file]) if prof.get("test_one") else None
     after_fail = sum(1 for t, ok in (after.tests if after else {}).items() if not ok and _test_in_file(t, file))
     better = after_bad < before_bad or (after is not None and after.tests and after_fail < before_fail)
@@ -1487,7 +1510,7 @@ def end_pass(sup, ws: Path, parts: dict, guard: Guard) -> None:
             _end_done(sup, task, "its tests pass now (a later task added what was missing)")
             continue
         criteria = _criteria(sup, task.criteria)
-        evidence = _bad_calls(pdir, task, files)
+        evidence = _bad_calls(pdir, task, files, sup.rd)
         if not evidence and _all_unreachable(now.output, {"failing_tests": still}):
             evidence = ["every failing call got 404/401 back"]
         if evidence and _time_for_attempt(guard):

@@ -72,6 +72,16 @@ def to_md(c: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def routes(rd: Path) -> list[tuple[str, str]]:
+    """[(METHOD, path)] of the endpoints the contract plans: routes the tasks will add, not missing ones."""
+    out = []
+    for e in load(rd).get("endpoints") or []:
+        m, p = str(e.get("method", "")).upper().strip(), str(e.get("path", "")).strip()
+        if m and p.startswith("/"):
+            out.append((m, p))
+    return out
+
+
 def text_for(rd: Path) -> str:
     """The contract as a block for a prompt ("" when there is none)."""
     c = load(rd)

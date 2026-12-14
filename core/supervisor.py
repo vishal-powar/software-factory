@@ -89,6 +89,10 @@ def _local_hm(ts: str) -> str:
     return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc).astimezone().strftime("%H:%M:%S")
 
 
+REGRESSION_RX = re.compile(r"\bexisting\b[^.]{0,40}\b(tests?|functionality|features?|behaviou?r)\b[^.]{0,40}"
+                           r"\b(continue|still|keep|keeps|remain)\b[^.]{0,20}\b(pass|passing|work|working)\b", re.I)
+
+
 class Supervisor:
     def __init__(self, run_id: str):
         self.run_id = run_id
@@ -593,9 +597,11 @@ class Supervisor:
                                  files=[str(f) for f in (t.get("files") or []) if f], part=str(part),
                                  depends_on=sorted({ids[str(d)] for d in (t.get("depends_on") if isinstance(t.get("depends_on"), list) else [])
                                                     if str(d) in ids and ids[str(d)] < i})))
-        # every criterion must be covered by some task
+        # every criterion must be covered by some task; "the existing tests keep passing" is the gate's job on every
+        # task, not a task (rerun 041f: it was added to the last task, which the size rule then split in two)
         covered = {c for t in tasks for c in t.criteria}
-        missing = [c["id"] for c in reqs.get("criteria", []) if c["id"] not in covered]
+        missing = [c["id"] for c in reqs.get("criteria", []) if c["id"] not in covered
+                   and not REGRESSION_RX.search(str(c.get("text", "")))]
         if missing:
             tasks[-1].criteria += missing
             self.log.emit("retry", phase="plan", agent="planner",
@@ -611,11 +617,24 @@ class Supervisor:
         guards.route_criteria(self)
         from core import contract
         contract.make(self)                      # existing repo: the new endpoints' API, decided once (core/contract.py)
+        # the planner's links, kept only when real; a screen on an endpoint is built against the contract
+        for note in sizing.verify_deps(self.state.tasks, self._exists_before,
+                                       has_contract=bool(contract.routes(self.rd))):
+            self.log.emit("guard", phase="plan", guard="dependencies", what=note)
+        self.save()
         from core import design
         design.make(self)                        # frontend tasks: the design brief, written once (core/design.py)
         tasks = self.state.tasks
         self.doc("plan.json", json.dumps({"tasks": [t.model_dump() for t in tasks]}, indent=2), "plan")
         self.doc("plan.md", planning.plan_md({"tasks": [t.model_dump() for t in tasks]}), "plan")
+
+    def _exists_before(self, part: str, rel: str) -> bool:
+        """Does this file exist in that part's folder (before the build)? For the dependency check."""
+        try:
+            pdir, _ = build_loop.part_info(self, part, (self.state.extra.get("parts") or {}).get(part, "existing"))
+            return (pdir / rel).exists()
+        except Exception:  # noqa: BLE001
+            return False
 
     def build(self) -> None:
         build_loop.build_all(self)

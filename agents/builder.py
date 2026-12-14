@@ -334,8 +334,14 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         empty = not applied and ("hit a token limit" in out or (recv == 0 and sent == 0 and code == 0))
         if applied or (code == 0 and not api_error and not empty):
             LAST_MODEL[task["id"]] = entry.split(":", 1)[1]
+            wanted = [f for f in asked_files(out, part_dir) if f not in files]
+            if wanted and not applied:
+                WANTED[task["id"]] = list(dict.fromkeys(WANTED.get(task["id"], []) + wanted))
             return True, out[-3000:]
         last = out[-1500:]
+        wanted = [f for f in asked_files(out, part_dir) if f not in files]
+        if wanted:
+            WANTED[task["id"]] = list(dict.fromkeys(WANTED.get(task["id"], []) + wanted))
         guards.note_too_large(entry, out, est)
         if "RateLimitError" in out:
             guards.note_daily_limit(entry, out)
@@ -346,6 +352,41 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
 
 
 LAST_MODEL: dict = {}        # task id -> the model (without provider/key) whose edit the last attempt used
+WANTED: dict = {}            # task id -> existing files the model asked to have in the chat (added next attempt)
+
+
+def asked_files(out: str, part_dir: Path) -> list[str]:
+    """Existing files the model asked for ("Please add these files to the chat", or Aider's own "Add file to the
+    chat?" prompt), relative to part_dir. Aider adds them mid-call and resends a much larger request, which the size
+    check never saw; the factory adds them itself next attempt, where they are counted."""
+    found, asking = [], False
+    lines = (out or "").splitlines()
+    for i, line in enumerate(lines):
+        cand = []
+        if "Add file to the chat?" in line and i:
+            cand.append(lines[i - 1])
+        if re.search(r"\badd\b.*\bto the chat\b", line, re.I):
+            asking = True                     # "Please add these files to the chat:" then one bullet per file
+        elif asking and not re.match(r"\s*([*\-]|\d+\.)\s", line):
+            asking = False
+        if asking:
+            cand += re.findall(r"`([^`\s]+\.[A-Za-z0-9]{1,5})`", line)
+        for c in cand:
+            c = c.strip().lstrip(">*-0123456789. ").strip("`'\" ").replace("\\", "/")
+            if not c or " " in c:
+                continue
+            p = Path(c)
+            rel = None
+            for base in (part_dir, *part_dir.parents[:3]):
+                if (base / p).is_file():
+                    try:
+                        rel = (base / p).resolve().relative_to(part_dir.resolve()).as_posix()
+                    except ValueError:
+                        rel = None
+                    break
+            if rel and rel not in found:
+                found.append(rel)
+    return found[:4]
 
 
 def smallest_fits(part_dir: Path, task: dict, criteria: list[dict], conventions: str, files: list[str]) -> bool:

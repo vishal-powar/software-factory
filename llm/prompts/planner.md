@@ -13,9 +13,13 @@ Rules:
 - The project template ALREADY provides the items below. Do not plan tasks for them. If a criterion is already
   satisfied by them (e.g. a health endpoint or Docker), put it in the most related task anyway so it gets a test.
 - "part" must be one of the roles in the blueprint's parts.
-- "files": the files the task will most likely create or change, relative to that part's folder.
-- "depends_on": ids of EARLIER tasks whose code this task needs to work (e.g. the screen needs the endpoint).
-  Leave it empty when the task can be built on its own. If a needed task fails, this one is skipped.
+- "files": the files the task will most likely create or change, relative to that part's folder. In an existing
+  codebase list the EXISTING files the change must edit too (where routes or pages are registered, the schema when
+  it stores new data), not only the new files.
+- "depends_on": ids of EARLIER tasks this task truly needs: it edits the same file, or uses a file or function that
+  task creates. Only DIRECT needs (not the needs of your needs). A screen that calls a new endpoint of the other part
+  does not need it: both follow the API contract. Leave it empty when the task can be built on its own. If a needed
+  task fails, this one is skipped, so a wrong link costs a whole task.
 - Reply with ONE JSON object and nothing else.
 
 Output format (example):

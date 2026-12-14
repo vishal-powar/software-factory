@@ -82,5 +82,7 @@ def plan_md(plan: dict) -> str:
     for t in plan.get("tasks", []):
         lines.append(f"| {t['id']} | {t['title']} | {t.get('part','backend')} | "
                      f"{', '.join(t.get('criteria', []))} | {', '.join(t.get('files', []))} | "
-                     f"{', '.join(str(d) for d in t.get('depends_on') or []) or '-'} |")
+                     f"{', '.join(str(d) for d in t.get('depends_on') or []) or '-'}"
+                     + (f" (talks to {', '.join(map(str, t['soft_depends_on']))} via the API contract)"
+                        if t.get("soft_depends_on") else "") + " |")
     return "\n".join(lines) + "\n"

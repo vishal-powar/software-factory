@@ -57,6 +57,16 @@ INSTRUCT = {
 }
 
 
+def _planned_call(evidence: str, planned: list[tuple[str, str]]) -> bool:
+    """True when the judge's evidence names a call (METHOD /path) that the API contract plans."""
+    from core.test_context import _matches, _norm
+    for m in re.finditer(r"\b(GET|POST|PUT|PATCH|DELETE)\s+(/[^\s,;)]*)", evidence or ""):
+        method, path = m.group(1), _norm(m.group(2))
+        if any(pm == method and (_matches(pp, path) or _norm(pp) == path) for pm, pp in planned):
+            return True
+    return False
+
+
 def judge(sup, task, criteria: list[dict], texts: dict[str, str], pdir=None, failure: str = "") -> list[dict]:
     """One call to the Test Judge. Returns one dict per test: file, test, criterion, verdict, evidence."""
     from agents.base import run_agent
@@ -74,11 +84,17 @@ def judge(sup, task, criteria: list[dict], texts: dict[str, str], pdir=None, fai
         "criteria": "\n".join(f"- {c['id']}: {c['text']}" for c in criteria),
         "contract": contract.text_for(sup.rd) or "(none)", "app": app or "(not available)", "tests": tests},
         log=sup.log, phase="build", task=task.id)
-    found = []
+    found, planned = [], contract.routes(sup.rd)
     for v in out.get("tests") or []:
         if not isinstance(v, dict):
             continue
         verdict = str(v.get("verdict", "")).strip().lower()
+        if verdict == "wrong_call" and _planned_call(str(v.get("evidence", "")), planned):
+            # a fact code can check: the contract plans this route, a task adds it (rerun 041f, 14 Dec: the judge
+            # called POST /voyages/:id/auto-plan "not defined" and every test of task 1 was dropped)
+            sup.log.emit("guard", phase="build", task=task.id, guard="test judge",
+                         what=f"verdict overruled: {str(v.get('evidence', ''))[:160]} -- the API contract plans this route")
+            verdict = "ok"
         found.append({"file": str(v.get("file", "")), "test": str(v.get("test", ""))[:160],
                       "criterion": str(v.get("criterion", "")), "verdict": verdict if verdict in VERDICTS else "unclear",
                       "evidence": str(v.get("evidence", ""))[:300]})

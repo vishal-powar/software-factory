@@ -29,6 +29,7 @@ def split_big(tasks: list[st.Task], max_criteria: int = 3) -> tuple[list[st.Task
     for i, (old, t) in enumerate(out, start=1):
         t.id = i
         t.depends_on = sorted({last[d] for d in t.depends_on if d in last and last[d] < i})
+        t.soft_depends_on = sorted({last[d] for d in t.soft_depends_on if d in last and last[d] < i})
     return [t for _, t in out], split
 
 
@@ -46,6 +47,42 @@ def split_task(tasks: list[st.Task], task: st.Task) -> st.Task | None:
         if task.id in t.depends_on and t is not new:
             t.depends_on = sorted(set(t.depends_on) | {new.id})
     return new
+
+
+def _creates(t: st.Task, exists) -> set[str]:
+    return {f for f in t.files if not exists(t.part, f)}
+
+
+def verify_deps(tasks: list[st.Task], exists, has_contract: bool) -> list[str]:
+    """Keep a planner's dependency only when it is real; returns one note per change (rerun 041f, 14 Dec: every task
+    listed all earlier ones, task 1 failed and the five others were skipped without a try).
+    - Same part, sharing a file or using a file the earlier task creates: HARD (order matters; it is skipped when
+      the earlier task fails).
+    - Another part (a screen on an endpoint): SOFT when an API contract defines the endpoints: the screen is built
+      and tested against the contract even if the endpoint task fails. Without a contract it stays hard.
+    - Same part, nothing shared: not a real dependency (the planner's guess); dropped.
+    exists(part, file) -> bool: does the file exist in that part before the run."""
+    by_id = {t.id: t for t in tasks}
+    notes = []
+    for t in tasks:
+        hard, soft, dropped = [], [], []
+        mine = set(t.files)
+        for d in t.depends_on:
+            pre = by_id.get(d)
+            if pre is None:
+                continue
+            if pre.part != t.part:
+                (soft if has_contract else hard).append(d)
+            elif mine & set(pre.files) or mine & _creates(pre, exists):
+                hard.append(d)
+            else:
+                dropped.append(d)
+        if soft or dropped:
+            bits = ([f"{', '.join(map(str, soft))} soft (another part; built against the API contract)"] if soft else []) \
+                + ([f"{', '.join(map(str, dropped))} dropped (no shared files)"] if dropped else [])
+            notes.append(f"task {t.id}: needs {', '.join(map(str, hard)) or 'nothing'}; " + "; ".join(bits))
+        t.depends_on, t.soft_depends_on = sorted(hard), sorted(set(t.soft_depends_on) | set(soft))
+    return notes
 
 
 def blocked_by(tasks: list[st.Task], task: st.Task) -> list[int]:

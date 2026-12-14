@@ -153,7 +153,8 @@ _ratio = [1.0]                           # real prompt size / our estimate, lear
 
 
 def note_too_large(entry: str, output: str, estimate: int) -> bool:
-    m = re.search(r"Limit (\d+), Requested (\d+)", output or "")
+    # Aider wraps long lines: "Limit 7000, \nRequested 12569" (rerun 041f, 14 Dec: the lesson was never learned)
+    m = re.search(r"Limit (\d+),\s*Requested (\d+)", output or "")
     if not m:
         return False
     limit, requested = int(m.group(1)), int(m.group(2))

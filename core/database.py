@@ -120,9 +120,10 @@ def free_port_from_old_runs(ws: Path, compose: Path, svc: str, emit) -> None:
                 continue
             if RUN_PROJECT.match(project):
                 down, why = _run(f"docker compose -p {project} down", ws, 180)
-                emit("notice", phase="scaffold", what=f"database: port {port} was held by {name} from the earlier run "
-                     f"{project}; " + ("stopped it (docker compose down, its data kept)" if down
-                                       else f"could not stop it: {why[-200:]}"))
+                # it may be this run's own working database (the final check's clean clone needs the port)
+                emit("notice", phase="scaffold", what=f"database: port {port} was held by {name} (factory run "
+                     f"{project}); " + ("stopped it (docker compose down, its data kept)" if down
+                                        else f"could not stop it: {why[-200:]}"))
             else:
                 emit("error", phase="scaffold", error=f"database: port {port} is used by the container {name} (not a "
                      "factory run); stop it, or the database cannot start")

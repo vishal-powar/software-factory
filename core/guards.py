@@ -152,6 +152,7 @@ def demote_slow(chain: list[str]) -> list[str]:
 # after ~70 s of retries. Remember what was rejected and how far our estimate undercounts, and skip models a prompt
 # cannot fit instead of calling them again.
 _too_large: dict[str, int] = {}          # model -> its limit as the API stated it
+_too_large_kind: dict[str, str] = {}     # model -> "input" (an ITPM limit) or "total" (TPM, or not stated)
 _ratio = [1.0]                           # real prompt size / our estimate, learned from rejections
 
 
@@ -162,6 +163,7 @@ def note_too_large(entry: str, output: str, estimate: int) -> bool:
         return False
     limit, requested = int(m.group(1)), int(m.group(2))
     _too_large[entry] = min(limit, _too_large.get(entry, limit))
+    _too_large_kind[entry] = "input" if re.search(r"ITPM|input tokens per minute", output) else "total"
     if estimate > 0:
         _ratio[0] = max(_ratio[0], requested / estimate)
     return True
@@ -175,10 +177,20 @@ def calibrate(estimated_prompt: int, actual_prompt: int) -> None:
     _ratio[0] = max(0.8, 0.7 * _ratio[0] + 0.3 * r) if r < _ratio[0] else max(_ratio[0], r)
 
 
-def fits(entry: str, estimate: int) -> bool:
-    """False when this prompt cannot fit the model's per-minute limit (so calling it only wastes time)."""
-    cap = _too_large.get(entry) or min([v for v in (tpm_of(entry), itpm_of(entry)) if v] or [0]) or None
-    return not cap or estimate * _ratio[0] <= cap
+def fits(entry: str, estimate: int, reserved: int = 0) -> bool:
+    """False when this prompt cannot fit the model's per-minute limits (so calling it only wastes time).
+    estimate includes `reserved`, the reply tokens asked for. Groq counts the input alone against an input limit
+    (ITPM: qwen's 7,000) and input + reply against the token limit (TPM: 8,000). Counting the reply against the
+    input limit too wasted ~2,000 tokens of qwen's room (rerun e06b, 14 Dec: every task ~8,000, nothing fitted)."""
+    itpm, tpm = itpm_of(entry), tpm_of(entry)
+    if entry in _too_large:                       # what the API itself said
+        if _too_large_kind.get(entry) == "input":
+            itpm = min(itpm or _too_large[entry], _too_large[entry])
+        else:
+            tpm = min(tpm or _too_large[entry], _too_large[entry])
+            itpm = min(itpm or _too_large[entry], _too_large[entry]) if not reserved else itpm
+    inp = max(0, estimate - reserved) * _ratio[0]
+    return (not itpm or inp <= itpm) and (not tpm or inp + reserved <= tpm)
 
 
 # ---------------------------------------------------------------- daily limit (tokens/requests per day)

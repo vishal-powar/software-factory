@@ -108,12 +108,16 @@ def ollama_running() -> bool:
         return False
 
 
-def instruction(task: dict, criteria: list[dict], conventions: str, feedback: str | None) -> str:
+def instruction(task: dict, criteria: list[dict], conventions: str, feedback: str | None,
+                compact: bool = False) -> str:
+    """compact: the builder's last size level, without the factory's general playbook (~340 tokens); the Rules line
+    below keeps its essentials (rerun e06b, 14 Dec: a 9.5 KB page left a frontend task ~200 tokens over the limit)."""
     lines = [f"Implement this task in the existing project: {task['title']}", "",
              "Acceptance criteria this task must satisfy:"]
     lines += [f"- {c['id']}: {c['text']}" for c in criteria] or ["- (see title)"]
     from agents.base import playbook
-    lines += ["", playbook("builder"), "", "Project conventions (follow them exactly):", conventions.strip(), "",
+    lines += ([] if compact else ["", playbook("builder")]) + ["", "Project conventions (follow them exactly):",
+                                                               conventions.strip(), "",
               "Rules: change only what the task needs; keep existing tests passing and keep the texts, messages and "
               "behaviour they check exactly as they are; do NOT edit or delete tests; no placeholder code, no TODOs.",
               "Keep every search/replace block short: search only the lines that change plus a line of context, "
@@ -236,21 +240,34 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
     # files, then no repo map and short feedback (Groq rejected all 19 builder calls of the 12 Dec run as too large)
     levels = [{"map": base_map, "read": list(read_files or []), "fb": 3500},
               {"map": min(base_map, 256), "read": [latest] if latest else [], "fb": 1800},
-              {"map": 0, "read": [], "fb": 900}]
+              {"map": 0, "read": [], "fb": 900},
+              # the test files leave the chat: they stay on disk and the gate runs them; the builder gets their names
+              # and the failing tests (rerun e06b, 14 Dec: a 9.5 KB page + the test file fitted no free-tier model)
+              {"map": 0, "read": [], "fb": 900, "no_tests": True}]
     chosen = None
     for n, lv in enumerate(levels):
-        msg = instruction(task, criteria, conventions, _short(feedback, lv["fb"])) + ("\n\n" + note if note else "")
-        sizes = {e: request_tokens(part_dir, msg, existing, lv["read"], lv["map"], reserved_output(e, spec))
+        tests_out = [f for f in existing if lv.get("no_tests") and is_test_file(f)]
+        if lv.get("no_tests") and not tests_out:
+            continue
+        msg = instruction(task, criteria, conventions, _short(feedback, lv["fb"]), compact=bool(lv.get("no_tests"))) \
+            + ("\n\n" + note if note else "")
+        if tests_out:
+            msg += ("\n\nThe tests for this task are in " + ", ".join(tests_out) + " (not shown, do not edit them): "
+                    "they must pass. Follow the acceptance criteria and the API contract exactly.")
+        lv["files"] = [f for f in existing if f not in tests_out]
+        sizes = {e: request_tokens(part_dir, msg, lv["files"], lv["read"], lv["map"], reserved_output(e, spec))
                  for e in usable}
         fitting = [e for e in guards.demote_slow(guards.order_by_room(usable, max(sizes.values() or [0])))
-                   if guards.fits(e, sizes[e])]
+                   if guards.fits(e, sizes[e], reserved_output(e, spec))]
         if fitting:
             chosen = (n, lv, msg, sizes, fitting)
             break
     if chosen is None:
         smallest = min(sizes.values() or [0])
-        why = (f"NO_MODEL_FITS: even the smallest prompt (~{smallest} tokens with the reply reserved) is larger than "
-               f"every model's per-request limit; the task is too big for one request")
+        big = sorted(lv.get("files", existing), key=lambda f: -(part_dir / f).stat().st_size)[:2]
+        why = (f"NO_MODEL_FITS: no model's request limit takes this task's smallest prompt (~{smallest} tokens with "
+               f"the reply reserved); the largest files in it: "
+               + ", ".join(f"{f} ({(part_dir / f).stat().st_size // 1024} KB)" for f in big))
         log.emit("fallback", phase="build", task=task["id"], role="builder", skipped=",".join(usable) or "-",
                  reason=why)
         return False, why
@@ -273,8 +290,9 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
     if n:
         log.emit("guard", phase="build", task=task["id"], guard="prompt shrunk",
                  what=f"no model could take the full prompt; level {n}: repo map {lv['map']}, "
-                      f"{len(read_files)} reference file(s), feedback cut to {lv['fb']} chars "
-                      f"(~{min(sizes[e] for e in chain)} tokens)")
+                      f"{len(read_files)} reference file(s), feedback cut to {lv['fb']} chars"
+                      + (", test files not in the chat (the gate still runs them)" if lv.get("no_tests") else "")
+                      + f" (~{min(sizes[e] for e in chain)} tokens)")
     last = ""
     ends = time.monotonic() + max(timeout, 30.0)       # the whole attempt, every model of the chain, ends by then
     for i, entry in enumerate(chain):
@@ -290,7 +308,7 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
                *[a for f in (read_files or []) if (part_dir / f).exists() for a in ("--read", f)],
                "--model-settings-file", str(_model_settings(aider_model(entry), spec)),
                "--timeout", str(int(spec.get("request_timeout_seconds", 240))),
-               *existing]
+               *lv["files"]]
         # BROWSER: a harmless command, so Aider cannot open Groq/Aider help pages in the user's browser on a 429
         aider_env = {**os.environ, "PYTHONIOENCODING": "utf-8",
                      "BROWSER": f'"{sys.executable}" -c "pass" %s'}
@@ -301,7 +319,7 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
             base, key = provider_endpoint(provider)
             aider_env.update(OPENAI_API_BASE=base, OPENAI_API_KEY=key or "none")
         est = sizes[entry]
-        if not guards.fits(entry, est):          # a rejection earlier in this loop may have taught us its real limit
+        if not guards.fits(entry, est, reserved_output(entry, spec)):          # a rejection earlier in this loop may have taught us its real limit
             log.emit("fallback", phase="build", task=task["id"], role="builder", skipped=entry,
                      reason=f"prompt too large for this model's per-minute limit (~{est} tokens estimated)")
             continue
@@ -389,9 +407,31 @@ def asked_files(out: str, part_dir: Path) -> list[str]:
     return found[:4]
 
 
-def smallest_fits(part_dir: Path, task: dict, criteria: list[dict], conventions: str, files: list[str]) -> bool:
-    """Would the builder's smallest prompt (no repo map, no reference files, no feedback) fit at least one usable
-    model? True in mock mode, or when nothing can be judged."""
+TEST_RX = re.compile(r"(^|/)(tests?|__tests__|spec)/|\.(test|spec)\.|(^|/)test_[^/]*$|conftest\.py$")
+
+
+def is_test_file(rel: str) -> bool:
+    return bool(TEST_RX.search(rel))
+
+
+def smallest_prompt(part_dir: Path, task: dict, criteria: list[dict], conventions: str,
+                    files: list[str]) -> tuple[int, dict]:
+    """Tokens of the builder's smallest prompt (the last level: no map, no reference or test files, no feedback,
+    the reply reserved) on the model that takes it most easily: the same numbers build_task() uses."""
+    spec = config("agents")["builder"]
+    msg = instruction(task, criteria, conventions, None, compact=True)
+    existing = [f for f in files if (part_dir / f).exists() and not is_test_file(f)]
+    return request_tokens(part_dir, msg, existing, [], 0, 0), spec
+
+
+MARGIN = 1.2    # our chars/4 estimate was ~15% under what Aider sent (rerun e06b: ~3,640 estimated, 4,200 sent), + room
+
+
+def smallest_fits(part_dir: Path, task: dict, criteria: list[dict], conventions: str, files: list[str],
+                  margin: float = 1.0) -> bool:
+    """Would the builder's smallest prompt (no repo map, no reference or test files, no feedback) fit at least one
+    usable model? margin: the prompt counted this much larger, for decisions taken before any call has measured our
+    estimate. True in mock mode, or when nothing can be judged."""
     if mock_llm():
         return True
     from core import guards
@@ -402,9 +442,9 @@ def smallest_fits(part_dir: Path, task: dict, criteria: list[dict], conventions:
     chain = [e for e in chain if not guards.exhausted(e)]
     if not chain:
         return True
-    msg = instruction(task, criteria, conventions, None)
-    existing = [f for f in files if (part_dir / f).exists()]
-    return any(guards.fits(e, request_tokens(part_dir, msg, existing, [], 0, reserved_output(e, spec))) for e in chain)
+    base, _ = smallest_prompt(part_dir, task, criteria, conventions, files)
+    base = int(base * margin)
+    return any(guards.fits(e, base + reserved_output(e, spec), reserved_output(e, spec)) for e in chain)
 
 
 def reserved_output(entry: str, spec: dict) -> int:

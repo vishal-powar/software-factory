@@ -903,6 +903,55 @@ def _restore_test_fields(ws: Path, rel: str, base: str) -> bool:
     return changed
 
 
+BIG_FILE = 6000          # bytes: an existing file this large leaves little of a free-tier request for anything else
+_STOP = {"add", "adds", "backend", "frontend", "service", "services", "route", "routes", "api", "the", "and", "for",
+         "endpoint", "endpoints", "implement", "create", "expose", "new", "a", "an", "to", "of", "in", "with", "on",
+         "part", "rest", "logic", "support", "build", "make", "update", "page", "tab", "component", "ui", "client"}
+
+
+def _name_from(title: str) -> str:
+    """camelCase file stem from a task title: "Add backend auto-plan service and route" -> "autoPlan"."""
+    words = [w for w in re.findall(r"[a-z0-9]+", title.lower().split("(")[0]) if w not in _STOP][:2] or ["feature"]
+    return words[0] + "".join(w.capitalize() for w in words[1:])
+
+
+def _builder_files(sup, pdir: Path, task: st.Task) -> list[str]:
+    """The files the builder edits besides the tests: the task's own, the registry its new files need, and files the
+    model asked for in an earlier attempt. The size check before the tests and the builder count the same files."""
+    files = list(task.files)
+    if sup.existing_repo:
+        from core import repo
+        files += [f for f in repo.registration_files(pdir, task.files) + builder_mod.WANTED.get(task.id, [])
+                  if f not in files and (pdir / f).is_file()]
+    return files
+
+
+def _place_in_new_file(pdir: Path, task: st.Task) -> str | None:
+    """A big existing file that no model's request can hold (rerun e06b, 14 Dec: voyages.ts, 11 KB, in every backend
+    task): put the new code in a NEW sibling file and register it in the file that registers its siblings (app.ts,
+    3 KB), instead of editing the big file. Only where such a registry exists; changes task.files. Returns the note
+    for the builder, or None."""
+    from core import repo
+    for f in list(task.files):
+        p = pdir / f
+        if not p.is_file() or p.stat().st_size <= BIG_FILE or builder_mod.is_test_file(f):
+            continue
+        folder = Path(f).parent
+        new = next((g for g in task.files if not (pdir / g).exists() and Path(g).parent == folder
+                    and Path(g).suffix == p.suffix), None) or (folder / (_name_from(task.title) + p.suffix)).as_posix()
+        if (pdir / new).exists():
+            continue
+        hubs = repo.registration_files(pdir, [new])
+        if not hubs:
+            continue                      # nothing registers this folder's files: the big file itself must change
+        task.files = [g for g in task.files if g != f] + ([new] if new not in task.files else []) + \
+            [h for h in hubs if h not in task.files]
+        return (f"Where the code goes: put this task's new code in the NEW file {new} (follow the pattern of the other "
+                f"files in {folder.as_posix()}/) and register it in {', '.join(hubs)}. Do not edit {f}: it is too "
+                "large for the model's request limit; import from it if you need something it exports.")
+    return None
+
+
 def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_tests: list[str] | None = None,
               attempts: int | None = None) -> None:
     """retry_tests: the end-of-run retry of a partial task: its tests are kept as they are (no test writing, no
@@ -936,7 +985,20 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
         if role == "backend":
             criteria = contract.api_criteria(sup.rd, criteria)
     from core import sizing
-    while retry_tests is None and not builder_mod.smallest_fits(pdir, task.model_dump(), criteria, conventions, list(task.files)):
+
+    def fits(crit, margin=builder_mod.MARGIN) -> bool:
+        return builder_mod.smallest_fits(pdir, task.model_dump(), crit, conventions, _builder_files(sup, pdir, task),
+                                         margin)
+    if retry_tests is None and not fits(criteria) and sup.existing_repo:
+        note = _place_in_new_file(pdir, task)              # a big file is the reason: new code goes in a new file
+        if note:
+            conventions = (conventions + "\n\n" + note).strip()
+            log.emit("guard", phase="build", task=task.id, guard="task size",
+                     what="too large with the big file in it; " + note.split(":", 1)[1].strip())
+            sup.save()
+    # split only when the criteria make it too big: pieces that each still hold the same big file never fit (rerun
+    # e06b, 14 Dec: 5 tasks became 11, all stuck)
+    while retry_tests is None and not fits(criteria) and len(criteria) > 1 and fits(criteria[:1]):
         new = sizing.split_task(sup.state.tasks, task)        # too big for one request: build it in two halves
         if new is None:
             break
@@ -945,6 +1007,20 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
                       f"new task {new.id}")
         sup.save()
         criteria = [c for c in criteria if c["id"] in task.criteria]
+    if retry_tests is None and not fits(criteria, 1.0):
+        # no tests are written for a task no model can build (rerun e06b: ~80K tokens of tests for such tasks)
+        base, _ = builder_mod.smallest_prompt(pdir, task.model_dump(), criteria, conventions,
+                                              _builder_files(sup, pdir, task))
+        big = sorted([f for f in _builder_files(sup, pdir, task) if (pdir / f).is_file()],
+                     key=lambda f: -(pdir / f).stat().st_size)[:2]
+        task.status = "stuck"
+        task.stuck_reason = (f"no model's request limit takes this task's smallest prompt (~{base} tokens before the "
+                             "reply); largest files: " + ", ".join(f"{f} ({(pdir / f).stat().st_size // 1024} KB)"
+                                                                   for f in big)
+                             + ". A builder model with a larger limit is needed (Settings > Models & chains).")
+        log.emit("stuck", phase="build", task=task.id, reason=task.stuck_reason)
+        sup.save()
+        return
     before_tests = git.head(ws)
     test_files = list(retry_tests) if retry_tests is not None else \
         _write_task_tests(sup, ws, pdir, prof, task, criteria, conventions)
@@ -961,6 +1037,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
     repeats, last_hash, avoid = 0, None, None   # the same failure twice in a row -> another builder model
     prefer = None                               # a model a person asked for in a hint (core/hints.py)
     told_must: list[str] = []                   # existing files added for the builder, last reported
+    no_fit = ""                                 # the builder's NO_MODEL_FITS message, if that ended the attempts
     while attempt < max_attempts:
         attempt += 1
         sup.check_control()
@@ -988,9 +1065,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
         log.emit("station", phase="build", task=task.id, station="build", attempt=attempt)
         files = task.files + test_files + [f for f in task.update_tests if (pdir / f).exists()]
         if sup.existing_repo:                       # existing files the change must edit, counted by the size check
-            from core import repo
-            must = [f for f in repo.registration_files(pdir, task.files) + builder_mod.WANTED.get(task.id, [])
-                    if f not in files and (pdir / f).is_file()]
+            must = [f for f in _builder_files(sup, pdir, task) if f not in files]
             if must:
                 if must != told_must:
                     log.emit("notice", phase="build", task=task.id,
@@ -1026,6 +1101,9 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
                                           avoid_model=avoid, prefer_model=prefer)
         if not ran:
             log.emit("edit_errors", phase="build", task=task.id, attempt=attempt, errors=[out[-400:]])
+        if not ran and out.startswith("NO_MODEL_FITS"):
+            no_fit, no_edit = out, True             # another attempt sends the same prompt: it cannot fit either
+            break
         _protect_tests(sup, ws, pdir, prof, task, task_base, test_files)
         edits = _source_edits(ws, task_base)
         reinstall = _reinstall_if_needed(sup, role, ws, pdir, prof, edits, task.id)
@@ -1173,7 +1251,9 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
         git.revert_to(ws, sup.state.green_sha or task_base)
         task.status = "stuck"
         wanted = builder_mod.WANTED.get(task.id) or []
-        task.stuck_reason = ("the builder changed no code on its last attempt: the model kept asking for files ("
+        task.stuck_reason = (no_fit.replace("NO_MODEL_FITS: ", "", 1) + ". A builder model with a larger limit is "
+                             "needed (Settings > Models & chains)") if no_fit else \
+                            ("the builder changed no code on its last attempt: the model kept asking for files ("
                              + ", ".join(wanted) + "); the prompt with them may be too large for the models in the "
                              "chain" if wanted else
                              "the builder changed no code on its last attempt (timed out or reply cut off)")

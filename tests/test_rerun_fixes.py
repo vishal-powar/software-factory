@@ -107,7 +107,7 @@ def test_an_earlier_runs_database_is_stopped_but_nothing_else(tmp_path, monkeypa
     monkeypatch.setattr(database, "_run", lambda cmd, cwd, timeout=300: ran.append(cmd) or (True, ""))
     database.free_port_from_old_runs(tmp_path, compose, "db", lambda kind, **k: said.append((kind, k)))
     assert ran == ["docker compose -p r-20261212-121233-fc61 down"]          # only the factory run's container
-    assert said[0][0] == "notice" and "fc61" in said[0][1]["what"]
+    assert said[0][0] == "notice" and "fc61" in said[0][1]["what"] and "earlier" not in said[0][1]["what"]
     assert said[1][0] == "error" and "somebody-pg" in said[1][1]["error"]
 
 
@@ -125,3 +125,98 @@ def test_invented_text_keeps_its_meaning():
     out, notes = guards.invented_texts(reqs, "the planner can change the plan", None)
     assert out["criteria"][0]["text"] == 'An "Edit plan" (example wording; the exact text is free) mode can be entered.'
     assert notes and "example wording" in notes[0]
+
+
+# ---------------------------------------------------------------- second rerun (r-20261214-073548-e06b)
+def test_input_limit_and_total_limit_are_separate(monkeypatch):
+    from core import guards
+    monkeypatch.setattr(guards, "_ratio", [1.0])
+    monkeypatch.setattr(guards, "itpm_of", lambda e: 7000 if "qwen" in e else None)
+    monkeypatch.setattr(guards, "tpm_of", lambda e: 8000)
+    assert guards.fits("groq:qwen", 8000, 2000)            # input 6,000 <= 7,000 and 8,000 <= 8,000
+    assert not guards.fits("groq:qwen", 8100, 2000)        # 8,100 > 8,000
+    assert not guards.fits("groq:qwen", 7200, 0)           # no reply asked: the input alone is over 7,000
+    assert guards.fits("groq:gpt", 8000, 3000) and not guards.fits("groq:gpt", 8001, 3000)
+
+
+def test_a_big_file_gives_way_to_a_new_file_and_its_registry(tmp_path):
+    from core import build_loop
+    from core import state as st
+    _ts_repo(tmp_path)
+    (tmp_path / "src" / "routes" / "voyages.ts").write_text("// big\n" + "x" * 11000)
+    (tmp_path / "src" / "app.ts").write_text("".join(f'import {{ r{n} }} from "./routes/{n}.js";\n'
+                                                     for n in ("activity", "auth", "orders", "voyages")))
+    t = st.Task(id=1, title="Add backend auto-plan service and route", files=["src/routes/voyages.ts",
+                                                                             "src/lib/validate.ts"])
+    note = build_loop._place_in_new_file(tmp_path, t)
+    assert t.files == ["src/lib/validate.ts", "src/routes/autoPlan.ts", "src/app.ts"]
+    assert "src/routes/autoPlan.ts" in note and "Do not edit src/routes/voyages.ts" in note
+    page = st.Task(id=2, title="Auto plan tab", files=["src/lib/money.ts"])
+    (tmp_path / "src" / "lib" / "money.ts").write_text("y" * 9000)     # lib/ has no registry: it must stay
+    assert build_loop._place_in_new_file(tmp_path, page) is None and page.files == ["src/lib/money.ts"]
+
+
+def _build_one_until_tests(monkeypatch, tmp_path, fits):
+    from types import SimpleNamespace
+    from core import build_loop, repo
+    from core import state as st
+    t = st.Task(id=1, title="t", criteria=["AC-1", "AC-2", "AC-3"], files=["src/lib/validate.ts"])
+    sup = SimpleNamespace(rd=tmp_path / "run", log=_Log(), existing_repo=True, save=lambda: None,
+                          state=SimpleNamespace(extra={}, tasks=[t], current_task=None))
+    monkeypatch.setattr(build_loop, "part_info", lambda s, r, k: (tmp_path, {}))
+    monkeypatch.setattr(build_loop, "_criteria", lambda s, ids: [{"id": i, "text": i} for i in ids])
+    monkeypatch.setattr(repo, "conventions", lambda *a, **k: "")
+    monkeypatch.setattr(build_loop.builder_mod, "smallest_fits", lambda p, task, crit, conv, files, margin=1.0: fits(crit))
+    monkeypatch.setattr(build_loop.builder_mod, "smallest_prompt", lambda *a: (8000, {}))
+    wrote = []
+
+    def stop(*a, **k):
+        wrote.append(1)
+        raise RuntimeError("tests")
+    monkeypatch.setattr(build_loop, "_write_task_tests", stop)
+    monkeypatch.setattr(build_loop.git, "head", lambda ws: "sha")
+    try:
+        build_loop.build_one(sup, tmp_path, t, "existing", None)
+    except RuntimeError:
+        pass
+    return t, sup, wrote
+
+
+class _Log:
+    def __init__(self):
+        self.events = []
+
+    def emit(self, kind, **k):
+        self.events.append((kind, k))
+
+
+def test_no_split_and_no_tests_when_the_files_are_the_reason(monkeypatch, tmp_path):
+    _ts_repo(tmp_path)
+    t, sup, wrote = _build_one_until_tests(monkeypatch, tmp_path, lambda crit: False)
+    assert len(sup.state.tasks) == 1 and t.status == "stuck" and not wrote
+    assert "no model's request limit" in t.stuck_reason and "larger limit" in t.stuck_reason
+
+
+def test_split_when_the_criteria_are_the_reason(monkeypatch, tmp_path):
+    _ts_repo(tmp_path)
+    t, sup, wrote = _build_one_until_tests(monkeypatch, tmp_path, lambda crit: len(crit) == 1)
+    assert [x.criteria for x in sup.state.tasks] == [["AC-1"], ["AC-2"], ["AC-3"]] and wrote
+
+
+def test_the_builders_last_level_leaves_the_tests_out(tmp_path):
+    from agents import builder
+    assert builder.is_test_file("test/task_1.test.ts") and builder.is_test_file("src/components/task_2.test.tsx")
+    assert not builder.is_test_file("src/routes/voyages.ts")
+    (tmp_path / "a.ts").write_text("x" * 400)
+    (tmp_path / "test").mkdir()
+    (tmp_path / "test" / "a.test.ts").write_text("y" * 4000)
+    base, _ = builder.smallest_prompt(tmp_path, {"id": 1, "title": "t"}, [], "", ["a.ts", "test/a.test.ts"])
+    with_tests = builder.request_tokens(tmp_path, builder.instruction({"id": 1, "title": "t"}, [], "", None, compact=True),
+                                        ["a.ts", "test/a.test.ts"], [], 0, 0)
+    assert with_tests - base == 1000                        # the 4,000-character test file is not counted
+
+
+def test_fresh_check_uses_the_long_temp_path():
+    import inspect
+    from core import fresh_check
+    assert ".resolve()" in inspect.getsource(fresh_check.run)

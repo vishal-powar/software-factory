@@ -16,7 +16,9 @@ from pathlib import Path
 
 def run(sup, ws: Path) -> dict:
     out: dict = {"ok": None, "parts": {}}
-    tmp = Path(tempfile.mkdtemp(prefix="sf-fresh-"))
+    # the long path: Windows' TEMP may be a short 8.3 name (C:\Users\VISHAL~1.POW\...) and Vite then cannot find a
+    # setup file it resolves under the long name (reruns 041f and e06b, 14 Dec: the frontend 0/4 here, 9/9 elsewhere)
+    tmp = Path(tempfile.mkdtemp(prefix="sf-fresh-")).resolve()
     try:
         from core import database, repo
         from tools.runner import run_step

@@ -67,6 +67,7 @@ defaults:                 # used when the spec says nothing and the Architect ca
   backend_stack: python-fastapi
   frontend_stack: react-vite-ts
   auth: mock
+  push: false               # start form's "Push branch at the end" preselects this (Settings > Run)
 
 price_table_usd_per_million:   # "equivalent cost" for the report; free models really cost $0
   default: {input: 0.15, output: 0.60}

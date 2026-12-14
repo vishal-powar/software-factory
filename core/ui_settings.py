@@ -83,6 +83,8 @@ def fields() -> list[dict]:
          "choices": (_ready_stacks("frontend") or []) + ["none"], "hint": "New apps, when the problem does not say."},
         {"path": "factory.defaults.auth", "label": "Default sign-in", "type": "choice",
          "choices": ["mock", "oidc", "none"], "hint": "New apps, when the problem does not say."},
+        {"path": "factory.defaults.push", "label": "Push by default", "type": "bool",
+         "hint": "Preselects \"Push branch at the end\" on the start form. Off: runs push only when you choose it."},
         {"path": "factory.addons.issues", "label": "GitHub issues poller", "type": "bool",
          "hint": "New issues on the run's repo become change requests while a run is going (needs GITHUB_TOKEN)."},
         {"path": "factory.control.team_display", "label": "Team name", "type": "text", "min": 1, "max": 40,

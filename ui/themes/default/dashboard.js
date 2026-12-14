@@ -440,14 +440,15 @@ async function runApp() {
   try {
     const r = await post('/api/app/start?run=' + encodeURIComponent(run));
     const ok = (r.parts || []).filter((p) => p.ok);
+    const dbLine = r.database ? `<br>database: ${r.database.ok ? 'running (docker compose)' : esc(r.database.note || 'did not start')}` : '';
     if (r.ok && appUrl(ok)) {
       if (tab) tab.location.href = appUrl(ok); else window.open(appUrl(ok), '_blank', 'noopener');
-      toast(`<b>App running</b><br>${(r.parts || []).map((p) => `${esc(p.part)}: ${p.ok ? esc(p.url) : 'did not start'}`).join('<br>')}`, 'ok');
+      toast(`<b>App running</b><br>${(r.parts || []).map((p) => `${esc(p.part)}: ${p.ok ? esc(p.url) : 'did not start'}`).join('<br>')}${dbLine}`, 'ok');
     } else {
       if (tab) tab.close();
       const why = r.error ? esc(r.error)
         : (r.parts || []).map((p) => esc(`${p.part}: ${p.reason || 'did not start'}`)).join('<br>') || 'There is no app to start.';
-      toast(`<b>The app did not start</b><br>${why}`, 'bad');
+      toast(`<b>The app did not start</b><br>${why}${dbLine}`, 'bad');
     }
   } catch (e) {
     if (tab) tab.close();
@@ -462,8 +463,8 @@ async function stopApp() {
   const run = curRun;
   appBusy = 'stopping'; renderNow();
   try {
-    await post('/api/app/stop?run=' + encodeURIComponent(run));
-    toast('<b>App stopped</b>', 'ok');
+    const r = await post('/api/app/stop?run=' + encodeURIComponent(run));
+    toast(`<b>App stopped</b>${(r.notes || []).map((n) => '<br>' + esc(n)).join('')}`, 'ok');
   } catch (e) {
     toast('<b>Could not stop the app</b><br>The control server did not answer.', 'bad');
   } finally {
@@ -1193,6 +1194,7 @@ window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTi
   setThemeIcon();
   try { CFG = await getJSON('/api/config'); } catch (e) { /* defaults */ }
   if (CFG.team_display) $('teamName').textContent = CFG.team_display;
+  if ($('optPush')) $('optPush').value = CFG.push_default ? 'yes' : '';
   setView(location.hash.slice(1) || 'live', false);
   await loadRuns();
   await poll();

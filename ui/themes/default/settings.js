@@ -12,6 +12,7 @@
     { id: 'agents', label: 'Agents', hint: 'Model chain and temperature per agent' },
     { id: 'providers', label: 'Providers & keys', hint: 'Model providers and their API keys (stored in .env)' },
     { id: 'chains', label: 'Models & chains', hint: 'Which models each chain tries, in order' },
+    { id: 'git', label: 'Git & GitHub', hint: 'Token for private repos and push, commit name (stored in .env)' },
   ];
   const groupOf = (p) => p.startsWith('agents.') ? 'agents'
     : /^factory\.(quality|human_help)\./.test(p) ? 'quality' : 'run';
@@ -76,6 +77,7 @@
     try {
       if (sec === 'providers') await renderProviders(me);
       else if (sec === 'chains') await renderChains(me);
+      else if (sec === 'git') await renderGit(me);
       else await renderFields(sec, me);
     } catch (e) {
       if (me === showing) $('setBody').innerHTML = `<div class="set-empty">Could not load this section (${esc(e.message)}).</div>`;
@@ -249,6 +251,92 @@
       </form>
       ${p.signup ? `<small class="set-muted">Get a key: <a href="${esc(p.signup)}" target="_blank" rel="noopener noreferrer">${esc(p.signup)}</a></small>` : ''}
     </div>`;
+  }
+
+  // ---------------------------------------------------------------- git & github
+  async function renderGit(me) {
+    const d = await getJSON('/api/git');
+    if (stale(me)) return;
+    const t = d.token;
+    $('setBody').innerHTML = `
+      <p class="set-lead">The factory clones the repo you give it, commits each green task and, only when a run is told to,
+      pushes its branch. A GitHub token lets it do that for private repos without a login prompt. It is written to
+      <code>.env</code> (git-ignored), sent only to GitHub as a header, never put in a remote URL, and shown here only by its
+      last 4 characters. Without a token, git uses this machine's own login (Git Credential Manager, <code>gh auth</code>).</p>
+      <div class="set-card">
+        <div class="set-card-head"><div><h3>GitHub token</h3><small class="set-muted">Stored as <code>${esc(t.env)}</code></small></div>
+          <div class="set-row-actions">${t.set ? `<span class="set-badge ok">set …${esc(t.last4)}</span>
+            <button type="button" class="btn btn-ghost btn-sm set-danger" id="gitDel">Delete</button>` : '<span class="set-badge">not set</span>'}</div></div>
+        <form class="set-keyform" id="gitTokForm" autocomplete="off">
+          <label for="gitTok" class="set-sr">GitHub token</label>
+          <input id="gitTok" type="password" placeholder="${t.set ? 'Replace the token' : 'Paste a token (github_pat_… or ghp_…)'}" autocomplete="new-password" spellcheck="false">
+          <button type="button" class="btn btn-ghost btn-sm" data-show="gitTok">Show</button>
+          <button type="submit" class="btn btn-primary btn-sm">${t.set ? 'Replace' : 'Save token'}</button>
+        </form>
+        <small class="set-muted">Create one: <a href="${esc(d.token_url)}" target="_blank" rel="noopener noreferrer">fine-grained token</a>,
+          only the repos the factory works on, permission <b>Contents: read and write</b> (and Metadata: read).</small>
+      </div>
+      <div class="set-card">
+        <h3>Test access</h3>
+        <form class="set-keyform" id="gitTestForm">
+          <label for="gitRepo" class="set-sr">Repository</label>
+          <input id="gitRepo" placeholder="owner/name or https://github.com/owner/name" spellcheck="false">
+          <button type="submit" class="btn btn-primary btn-sm">Test</button>
+        </form>
+        <small class="set-muted">Checks who the token belongs to, and whether it can read and push that repo. Without a token, whether this machine's own git login can read it.</small>
+        <ul class="set-results" id="gitResult" aria-live="polite"></ul>
+      </div>
+      <div class="set-card">
+        <h3>Commits</h3>
+        <form class="set-grid" id="gitIdForm">
+          <div class="set-field"><label for="gitName">Commit name</label><input id="gitName" maxlength="60" value="${esc(d.name)}" placeholder="${esc(d.default_name)}"><small>Every commit the factory makes uses this name. Empty: ${esc(d.default_name)}.</small></div>
+          <div class="set-field"><label for="gitEmail">Commit email</label><input id="gitEmail" type="email" maxlength="100" value="${esc(d.email)}" placeholder="${esc(d.default_email)}"><small>A GitHub noreply address keeps your own email private.</small></div>
+          <div class="set-field set-actions"><button class="btn btn-primary" type="submit">Save</button></div>
+        </form>
+      </div>
+      <div class="set-card">
+        <h3>Pushing</h3>
+        <p class="set-muted">Runs push ${d.push_default ? '<b>by default</b>' : '<b>only when you choose it</b>'} ("Push branch at the end" on the start form),
+          to the repo the run came from. Change the default under <a href="#" id="gitToRun">Run → Push by default</a>.</p>
+      </div>`;
+    $('setBody').querySelectorAll('[data-show]').forEach((b) => b.addEventListener('click', () => {
+      const i = $(b.dataset.show);
+      i.type = i.type === 'password' ? 'text' : 'password';
+      b.textContent = i.type === 'password' ? 'Show' : 'Hide';
+    }));
+    $('gitTokForm').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const value = $('gitTok').value.trim();
+      $('gitTok').value = '';                          // the token leaves the page now; it is never shown again
+      if (!value) return;
+      try { const k = await api('POST', '/api/git/token', { value }); toast(`Token saved (…${esc(k.last4)})`, 'ok'); }
+      catch (e) { toast('Token not saved: ' + esc(e.message), 'bad'); }
+      renderGit();
+    });
+    if ($('gitDel')) $('gitDel').addEventListener('click', async () => {
+      if (!confirm('Delete the GitHub token from .env? Git then uses this machine\'s own login.')) return;
+      try { await api('DELETE', '/api/git/token'); toast('Token deleted', 'ok'); }
+      catch (e) { toast('Not deleted: ' + esc(e.message), 'bad'); }
+      renderGit();
+    });
+    $('gitTestForm').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const b = ev.target.querySelector('button[type=submit]');
+      b.disabled = true; b.textContent = 'Testing…';
+      try {
+        const r = await api('POST', '/api/git/test', { repo: $('gitRepo').value.trim() });
+        $('gitResult').innerHTML = r.lines.map((l) => `<li>${esc(l)}</li>`).join('')
+          + `<li class="${r.ok ? 'ok' : 'bad'}"><b>${r.ok ? 'Ready' : 'Not ready'}</b></li>`;
+      } catch (e) { $('gitResult').innerHTML = `<li class="bad">Test failed: ${esc(e.message)}</li>`; }
+      b.disabled = false; b.textContent = 'Test';
+    });
+    $('gitIdForm').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      try { await api('PUT', '/api/git/identity', { name: $('gitName').value.trim(), email: $('gitEmail').value.trim() }); toast('Commit name saved: it applies from the next run', 'ok'); }
+      catch (e) { toast('Not saved: ' + esc(e.message), 'bad'); }
+      renderGit();
+    });
+    $('gitToRun').addEventListener('click', (ev) => { ev.preventDefault(); show('run'); });
   }
 
   // ---------------------------------------------------------------- models & chains

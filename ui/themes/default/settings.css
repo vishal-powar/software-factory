@@ -77,3 +77,10 @@
   .set-table td.set-row-actions { white-space: normal; }
   .set-row-actions { flex-wrap: wrap; }
 }
+
+/* git & github: test results */
+.set-results { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; font-size: .86rem; }
+.set-results:empty { display: none; }
+.set-results li::before { content: "· "; color: var(--muted); }
+.set-results li.ok { color: var(--ok); }
+.set-results li.bad { color: var(--bad, #c62828); }

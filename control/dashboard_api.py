@@ -294,6 +294,7 @@ def api_config() -> dict:
                     "max_attempts_per_task": f["budgets"]["task_attempts"]},
         "chains": chains,
         "catalog": _catalog(),
+        "push_default": bool((f.get("defaults") or {}).get("push", False)),
     }
 
 
@@ -500,6 +501,7 @@ def api_start(body: StartBody) -> dict:
     from core.repo import is_url
     if repo and not is_url(repo) and not Path(repo).exists():
         return {"ok": False, "error": f"Repo folder not found: {repo} (give a folder path or a git URL)"}
+    _stop_all_apps()                         # a running app or its database would hold ports the run needs
     run_id = create_run(body.problem, None, mode="feature" if repo else "new", repo=repo, options=body.options)
     _spawn(run_id)
     return {"ok": True, "run": run_id}
@@ -527,6 +529,7 @@ def api_restart() -> dict:
     rd = _latest_or_error()
     if _alive(rd):
         return {"ok": False, "error": "The latest run is still running."}
+    _stop_all_apps()
     (rd / "control.json").unlink(missing_ok=True)
     EventLog(rd, rd.name).emit("human", action="restart")
     _spawn(rd.name)
@@ -645,15 +648,63 @@ def api_app(run: str | None = None) -> dict:
     return {"run": rd.name, "parts": out}
 
 
+def _run_db(rd: Path) -> Path | None:
+    """The workspace of a run whose app needs its own database container (existing repo with docker compose)."""
+    try:
+        from core.supervisor import Supervisor
+        return Supervisor(rd.name)._workspace_db()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _stop_app(rd: Path) -> list[str]:
+    """Stop what the Run app button started for this run: every part's process tree, then its database container
+    (only if the button started it: the marker app_db). Returns notes."""
+    from tools import localrun
+    notes = []
+    for pid in rd.glob("app_*.pid"):
+        localrun.stop(pid)
+    marker = rd / "app_db"
+    if marker.exists():
+        from core import database
+        ws = Path(marker.read_text(encoding="utf-8").strip())
+        if ws.exists():
+            ok = database.stop(ws, lambda *a, **k: None)
+            notes.append("database stopped (docker compose down)" if ok else "database: could not stop it")
+        marker.unlink(missing_ok=True)
+    return notes
+
+
+def _stop_all_apps() -> None:
+    """Before a new run or another run's app: apps and databases started by the button hold the usual ports
+    (5432, 5173, ...), which the next one needs."""
+    for rd in _all_runs():
+        if any(rd.glob("app_*.pid")) or (rd / "app_db").exists():
+            _stop_app(rd)
+
+
 @router.post("/app/start")
 def api_app_start(run: str | None = None) -> dict:
-    """Start the built app of a finished run on this machine (no Docker needed). Returns its URLs."""
+    """Start the built app of a finished run on this machine. An existing repo with a docker compose database gets
+    its database started first (the run stopped it at its end); Stop stops it again. Returns its URLs."""
     from tools import localrun
     rd = _pick(run)
     if rd is None:
         return {"ok": False, "error": "no run"}
     if _alive(rd):
         return {"ok": False, "error": "The run is still going; it starts the app itself at the end."}
+    others = [r for r in _all_runs() if r != rd and (any(r.glob("app_*.pid")) or (r / "app_db").exists())]
+    for r in others:                                 # one app at a time: they share the usual ports
+        _stop_app(r)
+    db = None
+    ws = _run_db(rd)
+    if ws:
+        from core import database
+        said = []
+        up = database.start(ws, lambda kind, **k: said.append(k.get("what") or k.get("error") or ""))
+        if up:
+            (rd / "app_db").write_text(str(ws), encoding="utf-8")
+        db = {"ok": up, "note": (said[-1] if said else "")[:300]}
     out, api_url = [], None
     for role, pdir, prof in sorted(_app_parts(rd), key=lambda x: x[0] == "frontend"):
         h = localrun.start_and_check(pdir, prof, rd / f"app_{role}.pid", api_url=api_url if role == "frontend" else None)
@@ -662,7 +713,7 @@ def api_app_start(run: str | None = None) -> dict:
         out.append({"part": role, "ok": h.ok, "url": h.url, "docs_url": _docs_url(h.url, prof.get("docs")),
                     "health_url": _docs_url(h.url, prof.get("health")),
                     "reason": h.reason, "logs": (h.logs or "")[-800:]})
-    return {"ok": any(p["ok"] for p in out), "parts": out}
+    return {"ok": any(p["ok"] for p in out), "parts": out, "database": db}
 
 
 class CallBody(BaseModel):
@@ -724,13 +775,10 @@ def _docs_url(url: str | None, docs: str | None) -> str | None:
 
 @router.post("/app/stop")
 def api_app_stop(run: str | None = None) -> dict:
-    from tools import localrun
     rd = _pick(run)
     if rd is None:
         return {"ok": False, "error": "no run"}
-    for pid in rd.glob("app_*.pid"):
-        localrun.stop(pid)
-    return {"ok": True}
+    return {"ok": True, "notes": _stop_app(rd)}
 
 
 
@@ -897,3 +945,56 @@ def api_model_add(body: ModelBody, request: Request) -> dict:
     except (ValueError, KeyError) as e:
         raise _bad(e) from None
     return local_models.payload()
+
+
+# ---------------------------------------------------------------- git & github (core/git_settings.py)
+class IdentityBody(BaseModel):
+    name: str = ""
+    email: str = ""
+
+
+class GitTestBody(BaseModel):
+    repo: str = ""
+
+
+@router.get("/git")
+def api_git(request: Request) -> dict:
+    """Token status (set, last 4: never the value), commit name and email, push default."""
+    _local_only(request)
+    from core import git_settings
+    return git_settings.status()
+
+
+@router.post("/git/token")
+def api_git_token(body: KeyBody, request: Request) -> dict:
+    _local_only(request)
+    from core import git_settings
+    try:
+        return git_settings.set_token(body.value)
+    except ValueError as e:
+        raise _bad(e) from None
+
+
+@router.delete("/git/token")
+def api_git_token_delete(request: Request) -> dict:
+    _local_only(request)
+    from core import git_settings
+    git_settings.delete_token()
+    return {"ok": True}
+
+
+@router.put("/git/identity")
+def api_git_identity(body: IdentityBody, request: Request) -> dict:
+    _local_only(request)
+    from core import git_settings
+    try:
+        return git_settings.set_identity(body.name, body.email)
+    except ValueError as e:
+        raise _bad(e) from None
+
+
+@router.post("/git/test")
+def api_git_test(body: GitTestBody, request: Request) -> dict:
+    _local_only(request)
+    from core import git_settings
+    return git_settings.test(body.repo)

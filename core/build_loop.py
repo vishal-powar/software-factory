@@ -921,9 +921,17 @@ def _builder_files(sup, pdir: Path, task: st.Task) -> list[str]:
     files = list(task.files)
     if sup.existing_repo:
         from core import repo
-        files += [f for f in repo.registration_files(pdir, task.files) + builder_mod.WANTED.get(task.id, [])
+        files += [f for f in repo.registration_files(pdir, task.files) + _wanted(pdir, task)[0]
                   if f not in files and (pdir / f).is_file()]
     return files
+
+
+def _wanted(pdir: Path, task: st.Task) -> tuple[list[str], list[str]]:
+    """Files the model asked for: (small ones, added whole; big ones, given as an outline). A 15 KB schema.ts added
+    whole made the next attempt fit no model (rerun 48ae, 14 Dec)."""
+    asked = [f for f in builder_mod.WANTED.get(task.id, []) if (pdir / f).is_file()]
+    return ([f for f in asked if (pdir / f).stat().st_size <= BIG_FILE],
+            [f for f in asked if (pdir / f).stat().st_size > BIG_FILE])
 
 
 def _place_in_new_file(pdir: Path, task: st.Task) -> str | None:
@@ -1038,6 +1046,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
     prefer = None                               # a model a person asked for in a hint (core/hints.py)
     told_must: list[str] = []                   # existing files added for the builder, last reported
     no_fit = ""                                 # the builder's NO_MODEL_FITS message, if that ended the attempts
+    told_outline: list[str] = []                # large asked-for files given as outlines, last reported
     while attempt < max_attempts:
         attempt += 1
         sup.check_control()
@@ -1074,6 +1083,15 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
                 files = files + must
         read = []
         conv_call = conventions
+        big_asked = _wanted(pdir, task)[1] if sup.existing_repo else []
+        if big_asked:                           # what the model asked to see, in a size any request can hold
+            from core import repo
+            conv_call += "".join(f"\n\nOutline of {f} (too large to show whole; use only the names listed; do not ask "
+                                 f"for the file):\n{repo.outline(pdir, f)}" for f in big_asked)
+            if big_asked != told_outline:
+                log.emit("notice", phase="build", task=task.id,
+                         what="the model asked for large files; it gets their outline: " + ", ".join(big_asked))
+                told_outline = big_asked
         if role == "frontend":                      # builder only: the design brief + polish bar (core/design.py)
             from core import design
             look = design.text_for(sup.rd)

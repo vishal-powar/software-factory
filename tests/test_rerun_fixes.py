@@ -220,3 +220,42 @@ def test_fresh_check_uses_the_long_temp_path():
     import inspect
     from core import fresh_check
     assert ".resolve()" in inspect.getsource(fresh_check.run)
+
+
+# ---------------------------------------------------------------- third rerun (r-20261214-083704-48ae)
+def test_a_rejection_after_aider_added_files_teaches_no_ratio(monkeypatch):
+    from core import guards
+    monkeypatch.setattr(guards, "_ratio", [1.0])
+    out = ("Please add these files to the chat:\n1. `apps/api/src/db/schema.ts`\nTokens: 6.1k sent, 81 received.\n"
+           "apps\\api\\src\\db\\schema.ts\nlitellm.RateLimitError: input tokens per minute (ITPM): Limit 7000, "
+           "Requested 13867, please reduce")
+    assert guards.note_too_large("g:a", out, 7158, 2000)
+    assert guards._ratio == [1.0] and guards._too_large["g:a"] == 7000      # the limit is kept, no ratio learned
+    guards.note_too_large("g:b", "Request too large: (ITPM): Limit 7000, Requested 9000", 7000, 2000)
+    assert guards._ratio == [1.5]                                           # 9000/5000 = 1.8, capped at 1.5
+
+
+def test_a_big_asked_for_file_comes_as_an_outline(tmp_path):
+    from core import build_loop, repo
+    from core import state as st
+    from agents import builder
+    (tmp_path / "src" / "db").mkdir(parents=True)
+    cols = "".join(f"  col{i}: text(\"col{i}\").notNull(),\n" for i in range(250))
+    (tmp_path / "src" / "db" / "schema.ts").write_text(
+        'import { pgTable } from "drizzle-orm/pg-core";\nexport const voyages = pgTable("voyages", {\n' + cols + "});\n")
+    (tmp_path / "src" / "small.ts").write_text("export const x = 1;\n")
+    t = st.Task(id=9, title="t", files=["src/new.ts"])
+    builder.WANTED[9] = ["src/db/schema.ts", "src/small.ts"]
+    try:
+        assert build_loop._wanted(tmp_path, t) == (["src/small.ts"], ["src/db/schema.ts"])
+    finally:
+        builder.WANTED.pop(9, None)
+    o = repo.outline(tmp_path, "src/db/schema.ts")
+    assert o.startswith('const voyages = pgTable("voyages", { col0, col1') and len(o) < 4100
+
+
+def test_outline_lists_routes_at_any_depth(tmp_path):
+    from core import repo
+    (tmp_path / "r.ts").write_text('export const voyageRoutes = async (app) => {\n  app.get("/voyages", h);\n'
+                                   '  app.post(`/voyages/:id/plan`, h);\n};\n')
+    assert repo.outline(tmp_path, "r.ts").splitlines()[1:] == ["  GET /voyages", "  POST /voyages/:id/plan"]

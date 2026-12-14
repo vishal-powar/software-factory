@@ -156,7 +156,14 @@ _too_large_kind: dict[str, str] = {}     # model -> "input" (an ITPM limit) or "
 _ratio = [1.0]                           # real prompt size / our estimate, learned from rejections
 
 
-def note_too_large(entry: str, output: str, estimate: int) -> bool:
+MID_CALL_ADD = re.compile(r"Add (file|url) to the chat\?|Added .* to the chat\.(?! \(read-only\))")
+
+
+def note_too_large(entry: str, output: str, estimate: int, reserved: int = 0) -> bool:
+    """Remember the limit the API stated. Learn how far our estimate undercounts only when the rejected request was
+    the one we estimated: not when Aider added files mid-call (rerun 48ae, 14 Dec: 6,100 tokens fitted, Aider added
+    schema.ts and voyages.ts, 13,867 was refused, the factory learned "estimates are 1.94x low" and judged every later
+    task too big). The stated "Requested" of an input limit is input only: compared with the estimate's input."""
     # Aider wraps long lines: "Limit 7000, \nRequested 12569" (rerun 041f, 14 Dec: the lesson was never learned)
     m = re.search(r"Limit (\d+),\s*Requested (\d+)", output or "")
     if not m:
@@ -164,9 +171,14 @@ def note_too_large(entry: str, output: str, estimate: int) -> bool:
     limit, requested = int(m.group(1)), int(m.group(2))
     _too_large[entry] = min(limit, _too_large.get(entry, limit))
     _too_large_kind[entry] = "input" if re.search(r"ITPM|input tokens per minute", output) else "total"
-    if estimate > 0:
-        _ratio[0] = max(_ratio[0], requested / estimate)
+    base = estimate - reserved if _too_large_kind[entry] == "input" else estimate
+    later = "Tokens:" in output[:m.start()] or MID_CALL_ADD.search(output[:m.start()])   # an earlier call went through
+    if base > 0 and not later:
+        _ratio[0] = max(_ratio[0], min(RATIO_CAP, requested / base))
     return True
+
+
+RATIO_CAP = 1.5     # no single rejection may make the factory count every later prompt more than 1.5x larger
 
 
 def calibrate(estimated_prompt: int, actual_prompt: int) -> None:

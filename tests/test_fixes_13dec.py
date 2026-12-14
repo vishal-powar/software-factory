@@ -413,7 +413,7 @@ def test_builder_steps_down_to_a_prompt_that_fits(monkeypatch, tmp_path):
     assert cmds[0][cmds[0].index("--map-tokens") + 1] == "0"
     assert any(d.get("guard") == "prompt shrunk" for t, d in log.events)
     msg = cmds[0][cmds[0].index("--message") + 1]
-    assert "rest of the failure output trimmed" in msg and len(msg) < 3000
+    assert "rest of the failure output trimmed" in msg and len(msg) < 3300    # + the "do not ask for files" rule
 
 
 def test_builder_says_when_no_model_can_fit(monkeypatch, tmp_path):

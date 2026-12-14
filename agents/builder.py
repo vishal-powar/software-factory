@@ -121,7 +121,10 @@ def instruction(task: dict, criteria: list[dict], conventions: str, feedback: st
               "Rules: change only what the task needs; keep existing tests passing and keep the texts, messages and "
               "behaviour they check exactly as they are; do NOT edit or delete tests; no placeholder code, no TODOs.",
               "Keep every search/replace block short: search only the lines that change plus a line of context, "
-              "never a whole function or file (long replies get cut off at the output limit and change nothing)."]
+              "never a whole function or file (long replies get cut off at the output limit and change nothing).",
+              "Do not ask for more files: the files you may edit are in the chat, and the repo map and any outlines "
+              "show the rest. Asking makes the request too large for the model and nothing gets built; make the "
+              "edits now with what you have."]
     if task.get("update_tests"):
         lines += ["", "A change request changed earlier behaviour. These existing test files check the OLD behaviour; "
                       "update the tests in them that contradict the change so they check the new behaviour, and keep "
@@ -360,7 +363,7 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         wanted = [f for f in asked_files(out, part_dir) if f not in files]
         if wanted:
             WANTED[task["id"]] = list(dict.fromkeys(WANTED.get(task["id"], []) + wanted))
-        guards.note_too_large(entry, out, est)
+        guards.note_too_large(entry, out, est, reserved_output(entry, spec))
         if "RateLimitError" in out:
             guards.note_daily_limit(entry, out)
         if i + 1 < len(chain):

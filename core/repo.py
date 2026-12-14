@@ -673,6 +673,39 @@ def _imports_of(pdir: Path, rel: str) -> list[str]:
     return out
 
 
+DECL_RX = re.compile(r"^(export\s+)?(default\s+)?(async\s+)?(const|let|function|class|interface|type|enum|def|"
+                     r"async def)\b|^\s*(app|router|fastify|server)\.(get|post|put|patch|delete|register|route)\b"
+                     r"|^@(app|router)\.")
+
+
+def outline(pdir: Path, rel: str, max_chars: int = 4000) -> str:
+    """A big file in a few lines: its declarations, with the keys of each object it declares on one line
+    ("users: id, email, name, role, ..."), routes it registers, functions it exports. For a file the model asked for
+    that no request can hold whole (rerun 48ae, 14 Dec: schema.ts 15 KB, voyages.ts 10 KB)."""
+    try:
+        lines = (pdir / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    out, keys, head, depth = [], [], None, 0
+    route = re.compile(r"\b(app|router|fastify|server)\.(get|post|put|patch|delete)\(\s*[\"'`]([^\"'`]+)")
+    for line in lines:
+        if (m := route.search(line)):                     # a route at any depth: METHOD /path
+            out.append(f"  {m.group(2).upper()} {m.group(3)}")
+        elif depth == 0 and DECL_RX.search(line):
+            if head and keys:
+                out[-1] += " { " + ", ".join(keys) + " }"
+            head, keys = line.strip().rstrip("{(").strip(), []
+            head = re.sub(r"^export\s+", "", head)
+            out.append(head if len(head) <= 70 else head[:67] + "...")
+        elif head and depth == 1 and (m := re.match(r"\s+(\w+)\s*[:(]", line)):
+            keys.append(m.group(1))
+        depth = max(0, depth + line.count("{") - line.count("}"))
+    if head and keys:
+        out[-1] += " { " + ", ".join(keys) + " }"
+    text = "\n".join(out)
+    return text[:max_chars] + ("\n..." if len(text) > max_chars else "")
+
+
 def registration_files(pdir: Path, task_files: list[str], limit: int = 2, max_bytes: int = 12000) -> list[str]:
     """Existing files a task must EDIT besides the new files it lists: where the new file's siblings are wired in.
     A new src/routes/autoPlan.ts is useless until the file that registers src/routes/activity.ts registers it too

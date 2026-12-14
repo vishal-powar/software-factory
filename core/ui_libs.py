@@ -76,9 +76,13 @@ def card(libs: list[dict]) -> str:
             "them in your own element for spacing.")
 
 
-def docs(part_dir: Path, text: str, limit: int = 4) -> list[str]:
+BUDGET = 6000            # characters of library docs per builder call, all files together (~1,500 tokens)
+
+
+def docs(part_dir: Path, text: str, limit: int = 3, budget: int = BUDGET) -> list[str]:
     """Read-only files for one task, relative to part_dir: each library's guide, then component docs the task
-    mentions, then its layout docs; at most `limit` component docs in all."""
+    mentions, then its layout docs; at most `limit` component docs, and all files together at most `budget`
+    characters (they go into every frontend builder call: up to 4 x 8,000 characters cost ~8K tokens a call)."""
     part_dir = Path(part_dir)
     low = text.lower()
     guides, comps = [], []
@@ -90,8 +94,15 @@ def docs(part_dir: Path, text: str, limit: int = 4) -> list[str]:
             picked = [p for n, p in files.items() if re.search(rf"\b{re.escape(n)}s?\b", low)]
             picked += [files[n] for n in LAYOUT if n in files and files[n] not in picked]
             comps += picked
-    rel = []
-    for p in guides + comps[:limit]:
+    rel, left, n_comp = [], budget, 0
+    for p in guides + comps:
+        if p in comps and n_comp >= limit:
+            break
+        size = p.stat().st_size
+        if size > left:                       # too big for what is left: skip it, a smaller one may still fit
+            continue
+        left -= size
+        n_comp += p in comps
         try:
             rel.append(p.relative_to(part_dir).as_posix())
         except ValueError:          # pnpm links outside the folder: give the path Aider can still open

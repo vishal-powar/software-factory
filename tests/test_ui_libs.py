@@ -24,7 +24,7 @@ def test_any_component_library_with_agent_docs_is_found(tmp_path):
     assert [x["pkg"] for x in libs] == ["@acme/kit"]
     got = ui_libs.docs(tmp_path, "Add a delete button that opens a dialog")
     assert got[0] == "node_modules/@acme/kit/agents/llms.txt"
-    assert [g.rsplit("/", 1)[-1] for g in got[1:]] == ["Button.md", "Dialog.md", "Page.md", "Grid.md"]
+    assert [g.rsplit("/", 1)[-1] for g in got[1:]] == ["Button.md", "Dialog.md", "Page.md"]
     assert '"@acme/kit"' in ui_libs.card(libs) and "no other UI kit" in ui_libs.card(libs)
 
 
@@ -33,6 +33,17 @@ def test_ui_keyword_library_and_size_cap(tmp_path):
     _lib(tmp_path, "nice-ui", {"AGENTS.md": "use Box"}, {"keywords": ["react", "design-system"]})
     _lib(tmp_path, "big-ui", {"llms.txt": "x" * (ui_libs.MAX_FILE + 1)}, {"keywords": ["ui"]})
     assert ui_libs.docs(tmp_path, "anything") == ["node_modules/nice-ui/AGENTS.md"]
+
+
+def test_docs_stay_within_the_token_budget(tmp_path):
+    # 14 Dec: up to 4 x 8,000 characters went into every frontend builder call (~8K tokens); now ~1,500 tokens
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"@acme/kit": "1"}}))
+    _lib(tmp_path, "@acme/kit", {"llms.txt": "g" * 2500, "agents/components/Button.md": "b" * 3000,
+                                 "agents/components/Dialog.md": "d" * 1000, "agents/components/Table.md": "t" * 400})
+    got = ui_libs.docs(tmp_path, "a button, a dialog and a table")
+    names = [g.rsplit("/", 1)[-1] for g in got]
+    assert names == ["llms.txt", "Button.md", "Table.md"]            # Dialog no longer fits: skipped, Table still does
+    assert sum((tmp_path / g).stat().st_size for g in got) <= ui_libs.BUDGET
 
 
 def test_nothing_installed_means_nothing_added(tmp_path):

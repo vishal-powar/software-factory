@@ -154,6 +154,30 @@ the test writer still writes "weak" type-only assertions the judge keeps with a 
 
 ---
 
+## 5b. Root cause and the generic plan (22 Dec)
+
+**Root cause.** The builder assumed the model's request always holds the whole file to edit plus all the context.
+Nothing planned that space: there was no budget and no other way to edit when a file does not fit. One request
+holds Aider's own instructions (~1,800 tokens), the factory's context, every file to edit in full (Aider's edits
+quote the file, so the whole file is sent), and the reply. On a ~8K-token model about 2,500-3,000 tokens are left for
+files. Each rerun showed one symptom of that, and each fix used numbers tuned on this repo and this model (6,000-byte
+"big file", 3,000-byte pattern file, four fixed shrink levels). Those numbers are wrong for a 4K or a 128K model, and
+a file that must be edited and cannot fit (rerun ebdf task 2) had no way in at all.
+
+**Plan (generic: any repo, any model):**
+1. Budget from the model: each builder model's input room comes from its limits (input per minute, tokens per
+   minute minus the reply, context window minus the reply, and what the API itself said). Every size decision uses
+   that budget; no byte thresholds.
+2. Fill by priority instead of fixed levels: required first (the task, its criteria and notes, the files to
+   edit), then optional parts, best first, each only while it fits: project conventions, API contract, failure
+   details, test files, the migration file, a pattern file, outlines, UI card, design brief, playbook, longer
+   feedback, other reference files, repo map.
+3. A ladder of ways to edit when the required part does not fit: the whole file; new code in a new file and its
+   registry; a region edit (the model sees the file's skeleton with line numbers, picks the lines it needs, and
+   answers with search/replace blocks the factory applies; the request holds a slice, never the file); stuck, with
+   the reason in numbers.
+4. Tests on made-up repos at made-up limits (4K, 8K, 32K, none), not on the contest repo.
+
 ## 6. Useful facts learned today
 - Aider prints paths from the git root (`apps/api/src/...`); a part's files are relative to its folder.
 - Aider wraps long lines: "Limit 7000, \nRequested 12569".

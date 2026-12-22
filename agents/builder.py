@@ -117,8 +117,8 @@ def instruction(task: dict, criteria: list[dict], conventions: str, feedback: st
              "Acceptance criteria this task must satisfy:"]
     lines += [f"- {c['id']}: {c['text']}" for c in criteria] or ["- (see title)"]
     from agents.base import playbook
-    lines += ([] if compact else ["", playbook("builder")]) + ["", "Project conventions (follow them exactly):",
-                                                               conventions.strip(), "",
+    lines += ([] if compact else ["", playbook("builder")]) + (
+        ["", "Project conventions (follow them exactly):", conventions.strip()] if conventions.strip() else []) + ["",
               "Rules: change only what the task needs; keep existing tests passing and keep the texts, messages and "
               "behaviour they check exactly as they are; do NOT edit or delete tests; no placeholder code, no TODOs.",
               "Keep every search/replace block short: search only the lines that change plus a line of context, "
@@ -227,13 +227,6 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         return False, "Aider is not installed (run setup.ps1 / setup.sh)"
     spec = config("agents")["builder"]
     chain = config("models")["chains"][spec["model_chain"]]
-    note, latest = migration_hint(part_dir, files)
-    if note:
-        read_files = list(read_files or []) + ([latest] if latest not in (read_files or []) else [])
-    existing = [f for f in files if (part_dir / f).exists()]
-    # the task's new files go in the chat too (Aider creates them empty): without them the model asked for the big
-    # file it thought it had to edit (rerun ebdf, 14 Dec: autoPlan.ts missing -> "add voyages.ts to the chat")
-    new = [f for f in files if not (part_dir / f).exists() and not is_test_file(f)]
     from core import guards
     base_map = int(spec.get("map_tokens_existing", 2048) if existing_repo else spec.get("map_tokens", 1024))
     usable = [e for e in chain if _usable(e, log, task["id"])]
@@ -243,45 +236,28 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         usable.remove(e)
     if not usable:
         return False, "no builder model can be used (no API key set for any model in the coder chain)"
-    # step down instead of hammering an API that must refuse: full prompt, then a smaller repo map and no reference
-    # files, then no repo map and short feedback (Groq rejected all 19 builder calls of the 12 Dec run as too large)
-    # one small pattern file (the new file's sibling: how this project queries its database, registers a route)
-    # stays at the middle levels (rerun ebdf, 14 Dec: without it the model wrote Drizzle calls that do not compile)
-    pattern = next((f for f in read_files or [] if not f.endswith(".md") and f != latest and (part_dir / f).is_file()
-                    and (part_dir / f).stat().st_size <= PATTERN_MAX), None)
-    keep = [f for f in (latest, pattern) if f]
-    levels = [{"map": base_map, "read": list(read_files or []), "fb": 3500},
-              {"map": min(base_map, 256), "read": keep, "fb": 1800},
-              {"map": 0, "read": keep, "fb": 900},
-              {"map": 0, "read": [], "fb": 900},
-              # the test files leave the chat: they stay on disk and the gate runs them; the builder gets their names
-              # and the failing tests (rerun e06b, 14 Dec: a 9.5 KB page + the test file fitted no free-tier model)
-              {"map": 0, "read": [], "fb": 900, "no_tests": True}]
-    chosen = None
-    for n, lv in enumerate(levels):
-        tests_out = [f for f in existing if lv.get("no_tests") and is_test_file(f)]
-        if lv.get("no_tests") and not tests_out:
-            continue
-        msg = message(task, criteria, conventions, _short(feedback, lv["fb"]), bool(lv.get("no_tests")), note,
-                      tests_out, new)
-        lv["files"] = [f for f in existing if f not in tests_out] + new
-        sizes = {e: request_tokens(part_dir, msg, lv["files"], lv["read"], lv["map"], reserved_output(e, spec))
-                 for e in usable}
-        fitting = [e for e in guards.demote_slow(guards.order_by_room(usable, max(sizes.values() or [0])))
-                   if guards.fits(e, sizes[e], reserved_output(e, spec))]
-        if fitting:
-            chosen = (n, lv, msg, sizes, fitting)
-            break
-    if chosen is None:
-        smallest = min(sizes.values() or [0])
-        big = sorted(lv.get("files", existing), key=lambda f: -(part_dir / f).stat().st_size)[:2]
-        why = (f"NO_MODEL_FITS: no model's request limit takes this task's smallest prompt (~{smallest} tokens with "
+    # every model gets the best prompt its request can hold: the required part, then optional parts by priority
+    # (fixed shrink levels tuned on one repo and one model left a 9.5 KB page with no way in: rerun ebdf, 14 Dec)
+    plans = {e: plan_prompt(part_dir, task, criteria, conventions, feedback, files, read_files, e, spec, base_map)
+             for e in usable}
+    chain = [e for e in guards.demote_slow(guards.order_by_room(usable, max(
+        (p["size"] for p in plans.values() if p), default=0))) if plans[e]]
+    if not chain:
+        smallest = min(required_tokens(part_dir, task, criteria, conventions, files, e, spec) for e in usable)
+        from agents import region_edit
+        if region_edit.possible(part_dir, files):
+            log.emit("guard", phase="build", task=task["id"], guard="region edit",
+                     what=f"the files to edit do not fit any model's request whole (~{smallest} tokens): the model "
+                          "edits the lines it picks from each large file")
+            return region_edit.run(part_dir, task, criteria, conventions, feedback, files, usable, log=log,
+                                   attempt=attempt)
+        big = sorted([f for f in files if (part_dir / f).is_file()], key=lambda f: -(part_dir / f).stat().st_size)[:2]
+        why = (f"NO_MODEL_FITS: no model's request limit takes this task's required prompt (~{smallest} tokens with "
                f"the reply reserved); the largest files in it: "
                + ", ".join(f"{f} ({(part_dir / f).stat().st_size // 1024} KB)" for f in big))
         log.emit("fallback", phase="build", task=task["id"], role="builder", skipped=",".join(usable) or "-",
                  reason=why)
         return False, why
-    n, lv, msg, sizes, chain = chosen
     if avoid_model and any(e.split(":", 1)[1] != avoid_model for e in chain):
         # the same failure twice with this model: another model goes first (another key of the same model would
         # only repeat it)
@@ -296,13 +272,11 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
             log.emit("notice", phase="build", task=task["id"],
                      what=f"the model a person asked for ({prefer_model}) cannot take this prompt or has no key; "
                           f"using {chain[0]}")
-    read_files = lv["read"]
-    if n:
+    first = plans[chain[0]]
+    if first["left_out"]:
         log.emit("guard", phase="build", task=task["id"], guard="prompt shrunk",
-                 what=f"no model could take the full prompt; level {n}: repo map {lv['map']}, "
-                      f"{len(read_files)} reference file(s), feedback cut to {lv['fb']} chars"
-                      + (", test files not in the chat (the gate still runs them)" if lv.get("no_tests") else "")
-                      + f" (~{min(sizes[e] for e in chain)} tokens)")
+                 what=f"the full prompt does not fit {chain[0]}; left out: {', '.join(first['left_out'])} "
+                      f"(~{first['size']} tokens)")
     last = ""
     ends = time.monotonic() + max(timeout, 30.0)       # the whole attempt, every model of the chain, ends by then
     for i, entry in enumerate(chain):
@@ -310,6 +284,8 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
             last = last or "TIME_UP: no time left in this attempt for another model"
             break
         provider = entry.split(":", 1)[0]
+        lv = plans[entry]
+        msg, read_files = lv["msg"], lv["read"]
         cmd = ["aider", "--model", aider_model(entry), "--message", msg, "--yes-always", "--no-auto-commits",
                "--no-dirty-commits", "--no-show-model-warnings", "--no-check-update", "--no-analytics",
                "--no-pretty", "--no-stream", "--no-auto-lint", "--no-auto-test", "--no-suggest-shell-commands",
@@ -318,7 +294,7 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
                *[a for f in (read_files or []) if (part_dir / f).exists() for a in ("--read", f)],
                "--model-settings-file", str(_model_settings(aider_model(entry), spec)),
                "--timeout", str(int(spec.get("request_timeout_seconds", 240))),
-               *_ignore_big(part_dir, lv["files"] + list(read_files or [])),
+               *_ignore_big(part_dir, lv["files"] + list(read_files or []), lv["room_left"]),
                *lv["files"]]
         # BROWSER: a harmless command, so Aider cannot open Groq/Aider help pages in the user's browser on a 429
         aider_env = {**os.environ, "PYTHONIOENCODING": "utf-8",
@@ -329,11 +305,22 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
             from llm.gateway import provider_endpoint
             base, key = provider_endpoint(provider)
             aider_env.update(OPENAI_API_BASE=base, OPENAI_API_KEY=key or "none")
-        est = sizes[entry]
-        if not guards.fits(entry, est, reserved_output(entry, spec)):          # a rejection earlier in this loop may have taught us its real limit
-            log.emit("fallback", phase="build", task=task["id"], role="builder", skipped=entry,
-                     reason=f"prompt too large for this model's per-minute limit (~{est} tokens estimated)")
-            continue
+        if not guards.fits(entry, lv["size"], reserved_output(entry, spec)):
+            # a rejection earlier in this loop taught us a smaller limit: plan this model's prompt again
+            lv = plans[entry] = plan_prompt(part_dir, task, criteria, conventions, feedback, files, read_files,
+                                            entry, spec, base_map)
+            if not lv:
+                log.emit("fallback", phase="build", task=task["id"], role="builder", skipped=entry,
+                         reason="the required prompt is too large for this model's limit")
+                continue
+            msg, read_files = lv["msg"], lv["read"]
+            cmd = cmd[:cmd.index("--map-tokens") + 1] + [str(lv["map"])] + [
+                a for f in read_files if (part_dir / f).exists() for a in ("--read", f)] + \
+                ["--model-settings-file", str(_model_settings(aider_model(entry), spec)),
+                 "--timeout", str(int(spec.get("request_timeout_seconds", 240))),
+                 *_ignore_big(part_dir, lv["files"] + read_files, lv["room_left"]), *lv["files"]]
+            cmd[cmd.index("--message") + 1] = msg
+        est = lv["size"]
         guards.pace(entry, est, guards.tpm_of(entry), log=log)
         t0 = time.monotonic()
         out, code, cut = run_aider(cmd, part_dir, aider_env, timeout=int(max(30, ends - time.monotonic())),
@@ -380,19 +367,16 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
     return False, last
 
 
-BIG_FILE = 6000          # bytes: an existing file this large leaves little of a free-tier request for anything else
-PATTERN_MAX = 3000       # bytes: a pattern file kept at the smaller levels (~750 tokens)
-
-
-def _ignore_big(part_dir: Path, keep: list[str]) -> list[str]:
-    """["--aiderignore", file] hiding the part's big files that are not in the chat, so Aider cannot add one the
-    model asks for and resend a request no model takes (reruns 041f, 48ae, ebdf: 12-20K tokens refused). The model's
-    ask is still read (asked_files) and the file comes as an outline next attempt. The repo map loses those files too."""
+def _ignore_big(part_dir: Path, keep: list[str], room_left: float) -> list[str]:
+    """["--aiderignore", file] hiding the part's files that are not in the chat and would not fit in what is left of
+    the model's request (room_left tokens), so Aider cannot add one the model asks for and resend a request no model
+    takes (reruns 041f, 48ae, ebdf: 12-20K tokens refused). The model's ask is still read (asked_files) and the file
+    comes whole or as an outline next attempt. The repo map loses those files too."""
     from core.repo import walk
     root = next((p for p in [part_dir, *part_dir.parents] if (p / ".git").exists()), None)
-    if root is None:
+    if root is None or room_left == float("inf"):
         return []
-    big = [f for f in walk(part_dir) if f not in keep and (part_dir / f).stat().st_size > BIG_FILE]
+    big = [f for f in walk(part_dir) if f not in keep and (part_dir / f).stat().st_size / 4 > room_left]
     if not big:
         return []
     out = part_dir / ".factory" / "aiderignore"
@@ -459,41 +443,135 @@ def message(task: dict, criteria: list[dict], conventions: str, feedback: str | 
     return msg
 
 
-def smallest_prompt(part_dir: Path, task: dict, criteria: list[dict], conventions: str,
-                    files: list[str]) -> tuple[int, dict]:
-    """Tokens of the builder's smallest prompt (the last level: no map, no reference or test files, no feedback,
-    the reply reserved): the same message and files build_task() sends at that level. conventions must be the
-    text the builder gets (core/build_loop.py: _call_conventions)."""
-    spec = config("agents")["builder"]
+def _sections(conventions) -> list[tuple[str, str]]:
+    """Context as (name, text) sections in priority order; a plain string is one optional "conventions" section."""
+    if isinstance(conventions, str):
+        return [("conventions", conventions)] if conventions.strip() else []
+    return [(n, t) for n, t in conventions or [] if t and t.strip()]
+
+
+REQUIRED_SECTIONS = {"where"}     # "where the code goes" (a big file's new sibling): the edit depends on it
+MAPS = (2048, 1024, 512, 256)     # repo map sizes tried, largest first (never above the configured one)
+
+
+def plan_prompt(part_dir: Path, task: dict, criteria: list[dict], conventions, feedback: str | None,
+                files: list[str], read_files: list[str] | None, entry: str, spec: dict, base_map: int,
+                margin: float | None = None) -> dict | None:
+    """The best prompt this model's request can hold, or None when even the required part does not fit.
+    Required: the task, its criteria and notes, the files to edit (whole) and the new files. Then, best first, each
+    only while it fits: the first two context sections (project conventions, API contract), failure details, the
+    test files, the migration file, a pattern file, the other sections (outlines, UI card, design brief), the
+    playbook, longer failure details, other reference files, the repo map. Optional parts are counted with `margin`
+    (our estimate is only checked after the first call), the required part as it is."""
+    from core import guards
+    margin = MARGIN if margin is None else margin
+    secs = _sections(conventions)
+    note, latest = migration_hint(part_dir, files)
+    existing = [f for f in files if (part_dir / f).exists()]
+    tests = [f for f in existing if is_test_file(f)]
+    edit = [f for f in existing if not is_test_file(f)]
+    new = [f for f in files if not (part_dir / f).exists() and not is_test_file(f)]
+    reads = [f for f in dict.fromkeys(([latest] if latest else []) + list(read_files or [])) if (part_dir / f).is_file()]
+    r = reserved_output(entry, spec)
+    p = {"secs": [n for n, _ in secs if n in REQUIRED_SECTIONS], "fb": 0, "tests": False, "reads": [],
+         "playbook": False, "map": 0}
+
+    def size(p) -> int:
+        text = "\n\n".join(t for n, t in secs if n in p["secs"])
+        msg = message(task, criteria, text, _short(feedback, p["fb"]) if p["fb"] else None, not p["playbook"], note,
+                      [] if p["tests"] else tests, new)
+        chat = edit + (tests if p["tests"] else []) + new
+        return request_tokens(part_dir, msg, chat, p["reads"], p["map"], r), msg, chat
+
+    def ok(p, m) -> bool:
+        return guards.fits(entry, int((size(p)[0] - r) * m) + r, r)
+    if not ok(p, 1.0):
+        return None
+    optional = [n for n, _ in secs if n not in REQUIRED_SECTIONS]
+    pattern = next((f for f in reads if f != latest and not f.endswith(".md")), None)
+    steps = [(n, {"secs": [n]}) for n in optional[:2]]
+    steps += [("failure details", {"fb": 900})] if feedback else []
+    steps += [("test files", {"tests": True})] if tests else []
+    steps += [(latest, {"reads": [latest]})] if latest else []
+    steps += [(pattern, {"reads": [pattern]})] if pattern else []
+    steps += [(n, {"secs": [n]}) for n in optional[2:]]
+    steps += [("playbook", {"playbook": True})]
+    steps += [("longer failure details", {"fb": n}) for n in (1800, 3500)] if feedback else []
+    steps += [(f, {"reads": [f]}) for f in reads if f not in (latest, pattern)]
+    steps += [("repo map", {"map": m}) for m in [base_map] + [m for m in MAPS if m < base_map] if m > 0]
+    left_out = []
+    for name, add in steps:
+        if "map" in add and p["map"]:
+            continue                                # a larger map already fitted
+        trial = {k: (v + add[k] if isinstance(v, list) and k in add else add.get(k, v)) for k, v in p.items()}
+        if ok(trial, margin):
+            p = trial
+        elif name not in left_out:
+            left_out.append(name)
+    if p["map"]:                                    # a smaller map fitted
+        left_out = [n for n in left_out if n != "repo map"]
+    tokens, msg, chat = size(p)
+    return {"msg": msg, "files": chat, "read": p["reads"], "map": p["map"], "size": tokens, "left_out": left_out,
+            "room_left": guards.room(entry, r) - (tokens - r)}
+
+
+def required_tokens(part_dir: Path, task: dict, criteria: list[dict], conventions, files: list[str],
+                    entry: str, spec: dict) -> int:
+    """Size of the required part of the builder's prompt for this model, its reply reserved."""
+    secs = [(n, t) for n, t in _sections(conventions) if n in REQUIRED_SECTIONS]
     note, _ = migration_hint(part_dir, files)
     new = [f for f in files if not (part_dir / f).exists() and not is_test_file(f)]
-    tests_out = [f for f in files if (part_dir / f).exists() and is_test_file(f)]
-    msg = message(task, criteria, conventions, None, True, note, tests_out, new)
-    existing = [f for f in files if (part_dir / f).exists() and not is_test_file(f)]
-    return request_tokens(part_dir, msg, existing, [], 0, 0), spec
+    tests = [f for f in files if (part_dir / f).exists() and is_test_file(f)]
+    edit = [f for f in files if (part_dir / f).exists() and not is_test_file(f)]
+    msg = message(task, criteria, "\n\n".join(t for _, t in secs), None, True, note, tests, new)
+    return request_tokens(part_dir, msg, edit + new, [], 0, reserved_output(entry, spec))
+
+
+def smallest_prompt(part_dir: Path, task: dict, criteria: list[dict], conventions,
+                    files: list[str]) -> tuple[int, dict]:
+    """Tokens of the builder's required prompt without the reply (the same text plan_prompt() always sends)."""
+    spec = config("agents")["builder"]
+    return required_tokens(part_dir, task, criteria, conventions, files, "-", {**spec, "max_output_tokens": 0}), spec
 
 
 MARGIN = 1.2    # our chars/4 estimate was ~15% under what Aider sent (rerun e06b: ~3,640 estimated, 4,200 sent), + room
 
 
-def smallest_fits(part_dir: Path, task: dict, criteria: list[dict], conventions: str, files: list[str],
+def builder_models() -> list[str]:
+    """The builder chain's models that have a key and are not used up for the day."""
+    from core import guards
+    spec = config("agents")["builder"]
+    providers = config("models")["providers"]
+    return [e for e in config("models")["chains"][spec["model_chain"]]
+            if (not (providers.get(e.split(":", 1)[0]) or {}).get("key_env")
+                or env(providers[e.split(":", 1)[0]]["key_env"])) and not guards.exhausted(e)]
+
+
+def budget() -> float:
+    """The most input tokens any builder model takes in one request, its reply set aside (inf: no limit known)."""
+    from core import guards
+    spec = config("agents")["builder"]
+    return max((guards.room(e, reserved_output(e, spec)) for e in builder_models()), default=float("inf"))
+
+
+def smallest_fits(part_dir: Path, task: dict, criteria: list[dict], conventions, files: list[str],
                   margin: float = 1.0) -> bool:
-    """Would the builder's smallest prompt (no repo map, no reference or test files, no feedback) fit at least one
-    usable model? margin: the prompt counted this much larger, for decisions taken before any call has measured our
-    estimate. True in mock mode, or when nothing can be judged."""
+    """Can the builder take this task: does its required prompt fit at least one usable model (counted `margin`
+    larger, for decisions taken before any call has measured our estimate), or can a region edit do it? True in mock
+    mode, or when nothing can be judged."""
     if mock_llm():
         return True
     from core import guards
     spec = config("agents")["builder"]
-    chain = [e for e in config("models")["chains"][spec["model_chain"]]
-             if not (config("models")["providers"].get(e.split(":", 1)[0]) or {}).get("key_env")
-             or env(config("models")["providers"][e.split(":", 1)[0]]["key_env"])]
-    chain = [e for e in chain if not guards.exhausted(e)]
+    chain = builder_models()
     if not chain:
         return True
-    base, _ = smallest_prompt(part_dir, task, criteria, conventions, files)
-    base = int(base * margin)
-    return any(guards.fits(e, base + reserved_output(e, spec), reserved_output(e, spec)) for e in chain)
+    if any(guards.fits(e, int((required_tokens(part_dir, task, criteria, conventions, files, e, spec)
+                                - reserved_output(e, spec)) * margin) + reserved_output(e, spec),
+                       reserved_output(e, spec)) for e in chain):
+        return True
+    from agents import region_edit
+    return region_edit.possible(part_dir, files) and region_edit.fits(part_dir, task, criteria, files, chain, margin)
 
 
 def reserved_output(entry: str, spec: dict) -> int:

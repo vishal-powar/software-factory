@@ -405,7 +405,10 @@ def _builder_env(monkeypatch, sizes_by_map):
 
 
 def test_builder_steps_down_to_a_prompt_that_fits(monkeypatch, tmp_path):
-    builder, cmds = _builder_env(monkeypatch, lambda m: 4000 if m == 0 else 20000)
+    builder, cmds = _builder_env(monkeypatch, lambda m: 0)
+    # the message counts, and any repo map is far too big: the builder fills what fits, by priority
+    monkeypatch.setattr(builder, "request_tokens", lambda pdir, msg, f, r, map_tokens, reserved:
+                        len(msg) // 4 + 3800 + (20000 if map_tokens else 0) + reserved)
     log = _Log()
     ok, out = builder.build_task(tmp_path, {"id": 1, "title": "t"}, [], "", "x" * 9000, [], log=log, attempt=1,
                                  existing_repo=True, read_files=[])
@@ -413,7 +416,8 @@ def test_builder_steps_down_to_a_prompt_that_fits(monkeypatch, tmp_path):
     assert cmds[0][cmds[0].index("--map-tokens") + 1] == "0"
     assert any(d.get("guard") == "prompt shrunk" for t, d in log.events)
     msg = cmds[0][cmds[0].index("--message") + 1]
-    assert "rest of the failure output trimmed" in msg and len(msg) < 3300    # + the "do not ask for files" rule
+    assert "rest of the failure output trimmed" in msg                 # the feedback was cut, not dropped
+    assert (len(msg) // 4 + 3800) * builder.MARGIN <= 6000            # and what is sent fits qwen (7K in, 8K - 2K)
 
 
 def test_builder_says_when_no_model_can_fit(monkeypatch, tmp_path):

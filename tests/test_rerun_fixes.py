@@ -235,7 +235,7 @@ def test_a_rejection_after_aider_added_files_teaches_no_ratio(monkeypatch):
     assert guards._ratio == [1.5]                                           # 9000/5000 = 1.8, capped at 1.5
 
 
-def test_a_big_asked_for_file_comes_as_an_outline(tmp_path):
+def test_a_big_asked_for_file_comes_as_an_outline(monkeypatch, tmp_path):
     from core import build_loop, repo
     from core import state as st
     from agents import builder
@@ -246,6 +246,7 @@ def test_a_big_asked_for_file_comes_as_an_outline(tmp_path):
     (tmp_path / "src" / "small.ts").write_text("export const x = 1;\n")
     t = st.Task(id=9, title="t", files=["src/new.ts"])
     builder.WANTED[9] = ["src/db/schema.ts", "src/small.ts"]
+    monkeypatch.setattr(builder, "budget", lambda: 6000.0)     # a quarter of it: 1,500 tokens (~6 KB)
     try:
         assert build_loop._wanted(tmp_path, t) == (["src/small.ts"], ["src/db/schema.ts"])
     finally:
@@ -265,7 +266,7 @@ def test_outline_lists_routes_at_any_depth(tmp_path):
 def test_new_files_go_to_aider_and_big_files_are_hidden(monkeypatch, tmp_path):
     import subprocess as sp
     from tests.test_fixes_13dec import _builder_env, _Log as L
-    builder, cmds = _builder_env(monkeypatch, lambda m: 3000)
+    builder, cmds = _builder_env(monkeypatch, lambda m: 7400)   # qwen: 5,400 of 6,000 input used, 600 left
     sp.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / "src" / "routes").mkdir(parents=True)
     (tmp_path / "src" / "app.ts").write_text("x")
@@ -288,10 +289,11 @@ def test_the_size_check_counts_what_the_builder_gets(tmp_path):
     (run / "docs" / "design.md").write_text("# Design\n" + "brief " * 400)
     sup = SimpleNamespace(rd=run, existing_repo=False)
     t = st.Task(id=1, title="t", part="frontend")
-    text = build_loop._call_conventions(sup, tmp_path, t, "frontend", "CONV")
+    conv = [("conventions", "CONV")]
+    secs = build_loop._call_conventions(sup, tmp_path, t, "frontend", conv)
     look = design.text_for(run)
-    assert look and text == "CONV\n\n" + look        # the brief and polish bar are counted
-    assert build_loop._call_conventions(sup, tmp_path, t, "backend", "CONV") == "CONV"
+    assert look and secs == [("conventions", "CONV"), ("design brief", look)]   # the brief and polish bar are counted
+    assert build_loop._call_conventions(sup, tmp_path, t, "backend", conv) == conv
 
 
 def test_schema_outline_has_column_types(tmp_path):
@@ -301,9 +303,12 @@ def test_schema_outline_has_column_types(tmp_path):
     assert repo.outline(tmp_path, "s.ts") == 'const voyages = pgTable("voyages", { id serial, vesselId text, status voyageStatus }'
 
 
-def test_a_pattern_file_stays_when_the_prompt_shrinks(monkeypatch, tmp_path):
+def test_the_pattern_file_comes_before_other_reference_files(monkeypatch, tmp_path):
     from tests.test_fixes_13dec import _builder_env, _Log as L
-    builder, cmds = _builder_env(monkeypatch, lambda m: 4000 if m == 0 else 20000)   # only map 0 levels fit
+    builder, cmds = _builder_env(monkeypatch, lambda m: 0)
+    # each reference file costs 1,500 tokens and any repo map 20,000: one reference file fits (qwen: 6,000 / 1.2)
+    monkeypatch.setattr(builder, "request_tokens", lambda pdir, msg, f, r, map_tokens, reserved:
+                        3000 + 1500 * len(r) + (20000 if map_tokens else 0) + reserved)
     (tmp_path / "activity.ts").write_text("app.db.select()" * 10)
     (tmp_path / "guide.md").write_text("docs")
     builder.build_task(tmp_path, {"id": 1, "title": "t"}, [], "", None, [], log=L(), attempt=1,

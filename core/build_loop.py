@@ -903,7 +903,7 @@ def _restore_test_fields(ws: Path, rel: str, base: str) -> bool:
     return changed
 
 
-BIG_FILE = builder_mod.BIG_FILE
+ASK_SHARE = 0.25         # a file the model asked for goes in whole if it takes at most this share of the budget
 _STOP = {"add", "adds", "backend", "frontend", "service", "services", "route", "routes", "api", "the", "and", "for",
          "endpoint", "endpoints", "implement", "create", "expose", "new", "a", "an", "to", "of", "in", "with", "on",
          "part", "rest", "logic", "support", "build", "make", "update", "page", "tab", "component", "ui", "client"}
@@ -927,15 +927,20 @@ def _builder_files(sup, pdir: Path, task: st.Task) -> list[str]:
 
 
 def _wanted(pdir: Path, task: st.Task) -> tuple[list[str], list[str]]:
-    """Files the model asked for: (small ones, added whole; big ones, given as an outline). A 15 KB schema.ts added
-    whole made the next attempt fit no model (rerun 48ae, 14 Dec)."""
+    """Files the model asked for: (small ones, added whole; big ones, given as an outline). Small: at most ASK_SHARE
+    of the builder's budget (a 15 KB schema.ts added whole made the next attempt fit no model: rerun 48ae, 14 Dec)."""
     asked = [f for f in builder_mod.WANTED.get(task.id, []) if (pdir / f).is_file()]
-    return ([f for f in asked if (pdir / f).stat().st_size <= BIG_FILE],
-            [f for f in asked if (pdir / f).stat().st_size > BIG_FILE])
+    cap = builder_mod.budget() * ASK_SHARE
+    return ([f for f in asked if (pdir / f).stat().st_size / 4 <= cap],
+            [f for f in asked if (pdir / f).stat().st_size / 4 > cap])
 
 
-def _task_conventions(sup, ws: Path, task: st.Task, stack: str, pdir: Path, prof: dict) -> str:
-    """The project's conventions for one task (or the stack's, in a new app) + the API contract."""
+def _joined(sections: list[tuple[str, str]]) -> str:
+    return "\n\n".join(t for _, t in sections if t).strip()
+
+
+def _task_conventions(sup, ws: Path, task: st.Task, stack: str, pdir: Path, prof: dict) -> list[tuple[str, str]]:
+    """The project's conventions for one task (or the stack's, in a new app) and the API contract, as sections."""
     from core import contract
     if sup.existing_repo:
         from core import repo
@@ -950,8 +955,8 @@ def _task_conventions(sup, ws: Path, task: st.Task, stack: str, pdir: Path, prof
             style = ui_libs.style_card(pdir, stack)
             if style:
                 conventions = (conventions + "\n\n" + style).strip()
-    api = contract.text_for(sup.rd)
-    return (conventions + "\n\n" + api).strip() if api else conventions   # every part follows the same API
+    api = contract.text_for(sup.rd)                 # every part follows the same API
+    return [(n, t) for n, t in (("conventions", conventions), ("API contract", api)) if t and t.strip()]
 
 
 def size_report(sup, ws: Path, task: st.Task, stack: str) -> dict:
@@ -964,46 +969,47 @@ def size_report(sup, ws: Path, task: st.Task, stack: str) -> dict:
     if task.part == "backend" and contract.text_for(sup.rd):
         criteria = contract.api_criteria(sup.rd, criteria)
     conv = _task_conventions(sup, ws, task, stack, pdir, prof)
-
-    def smallest() -> int:
-        return builder_mod.smallest_prompt(pdir, task.model_dump(), criteria,
-                                           _call_conventions(sup, pdir, task, task.part, conv),
-                                           _builder_files(sup, pdir, task))[0]
+    secs = lambda: _call_conventions(sup, pdir, task, task.part, conv)
     moved = None
-    if sup.existing_repo and not builder_mod.smallest_fits(pdir, task.model_dump(), criteria,
-                                                           _call_conventions(sup, pdir, task, task.part, conv),
+    if sup.existing_repo and not builder_mod.smallest_fits(pdir, task.model_dump(), criteria, secs(),
                                                            _builder_files(sup, pdir, task), builder_mod.MARGIN):
         moved = _place_in_new_file(pdir, task)
-    tokens = smallest()
+        if moved:
+            conv.insert(0, ("where", moved))
     spec = builder_mod.config("agents")["builder"]
-    chain = builder_mod.config("models")["chains"][spec["model_chain"]]
-    fits = sorted({e.split(":", 1)[1] for e in chain
+    files = _builder_files(sup, pdir, task)
+    tokens = builder_mod.smallest_prompt(pdir, task.model_dump(), criteria, secs(), files)[0]
+    models = builder_mod.builder_models()
+    fits = sorted({e.split(":", 1)[1] for e in models
                    if guards.fits(e, round(tokens * builder_mod.MARGIN) + builder_mod.reserved_output(e, spec),
                                   builder_mod.reserved_output(e, spec))})
-    return {"tokens": tokens, "fits": fits, "files": _builder_files(sup, pdir, task), "moved": moved}
+    from agents import region_edit
+    region = not fits and region_edit.possible(pdir, files) and \
+        region_edit.fits(pdir, task.model_dump(), criteria, files, models, builder_mod.MARGIN)
+    return {"tokens": tokens, "fits": fits, "region": region, "files": files, "moved": moved}
 
 
-def _call_conventions(sup, pdir: Path, task: st.Task, role: str, conventions: str) -> str:
-    """Everything the builder's instruction carries besides the task: conventions + outlines of big files the model
-    asked for + the design brief + the UI library card. The size check before the tests counts this same text
-    (rerun ebdf, 14 Dec: the check left out the brief and the card, passed, and the builder then found no model).
-    The card used to replace the outlines and the brief instead of adding to them."""
-    text = conventions
+def _call_conventions(sup, pdir: Path, task: st.Task, role: str,
+                      sections: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Everything the builder's instruction carries besides the task, as sections in priority order: conventions,
+    API contract, outlines of big files the model asked for, the UI library card, the design brief. The builder
+    keeps what its model's request holds (agents/builder.py: plan_prompt); the size check before the tests counts
+    the same sections (rerun ebdf, 14 Dec: the check left out the brief and the card, passed, and the builder then
+    found no model)."""
+    out = list(sections)
     if sup.existing_repo:
         from core import repo
-        text += "".join(f"\n\nOutline of {f} (too large to show whole; use only the names listed; do not ask "
-                        f"for the file):\n{repo.outline(pdir, f)}" for f in _wanted(pdir, task)[1])
-    if role == "frontend":                      # builder only: the design brief + polish bar (core/design.py)
-        from core import design
-        look = design.text_for(sup.rd)
-        if look:
-            text = (text + "\n\n" + look).strip()
+        out += [(f"outline of {f}", f"Outline of {f} (too large to show whole; use only the names listed; do not ask "
+                                    f"for the file):\n{repo.outline(pdir, f)}") for f in _wanted(pdir, task)[1]]
+    if role == "frontend":
         if sup.existing_repo:
             from core import ui_libs
             libs = ui_libs.find(pdir)
             if libs:
-                text = (text + "\n\n" + ui_libs.card(libs)).strip()
-    return text
+                out.append(("UI library card", ui_libs.card(libs)))
+        from core import design                 # builder only: the design brief + polish bar (core/design.py)
+        out.append(("design brief", design.text_for(sup.rd)))
+    return [(n, t) for n, t in out if t and t.strip()]
 
 
 def _place_in_new_file(pdir: Path, task: st.Task) -> str | None:
@@ -1012,9 +1018,10 @@ def _place_in_new_file(pdir: Path, task: st.Task) -> str | None:
     3 KB), instead of editing the big file. Only where such a registry exists; changes task.files. Returns the note
     for the builder, or None."""
     from core import repo
-    for f in list(task.files):
+    # largest first: the file that takes most of the request is the one to keep out of it
+    for f in sorted(task.files, key=lambda g: -((pdir / g).stat().st_size if (pdir / g).is_file() else 0)):
         p = pdir / f
-        if not p.is_file() or p.stat().st_size <= BIG_FILE or builder_mod.is_test_file(f):
+        if not p.is_file() or builder_mod.is_test_file(f):
             continue
         folder = Path(f).parent
         new = next((g for g in task.files if not (pdir / g).exists() and Path(g).parent == folder
@@ -1043,7 +1050,8 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
     task.status = "building"
     sup.save()
     log = sup.log
-    conventions = _task_conventions(sup, ws, task, stack, pdir, prof)
+    sections = _task_conventions(sup, ws, task, stack, pdir, prof)
+    conventions = _joined(sections)                  # the test writer's text
     criteria = _criteria(sup, task.criteria)
     from core import contract
     if role == "backend" and contract.text_for(sup.rd):
@@ -1052,12 +1060,13 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
 
     def fits(crit, margin=builder_mod.MARGIN) -> bool:
         return builder_mod.smallest_fits(pdir, task.model_dump(), crit, _call_conventions(sup, pdir, task, role,
-                                                                                          conventions),
+                                                                                          sections),
                                          _builder_files(sup, pdir, task), margin)
     if retry_tests is None and not fits(criteria) and sup.existing_repo:
         note = _place_in_new_file(pdir, task)              # a big file is the reason: new code goes in a new file
         if note:
-            conventions = (conventions + "\n\n" + note).strip()
+            sections.insert(0, ("where", note))
+            conventions = _joined(sections)
             log.emit("guard", phase="build", task=task.id, guard="task size",
                      what="too large with the big file in it; " + note.split(":", 1)[1].strip())
             sup.save()
@@ -1075,7 +1084,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
     if retry_tests is None and not fits(criteria, 1.0):
         # no tests are written for a task no model can build (rerun e06b: ~80K tokens of tests for such tasks)
         base, _ = builder_mod.smallest_prompt(pdir, task.model_dump(), criteria,
-                                              _call_conventions(sup, pdir, task, role, conventions),
+                                              _call_conventions(sup, pdir, task, role, sections),
                                               _builder_files(sup, pdir, task))
         big = sorted([f for f in _builder_files(sup, pdir, task) if (pdir / f).is_file()],
                      key=lambda f: -(pdir / f).stat().st_size)[:2]
@@ -1140,7 +1149,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
                     told_must = must
                 files = files + must
         read = []
-        conv_call = _call_conventions(sup, pdir, task, role, conventions)
+        conv_call = _call_conventions(sup, pdir, task, role, sections)
         big_asked = _wanted(pdir, task)[1] if sup.existing_repo else []
         if big_asked and big_asked != told_outline:
             log.emit("notice", phase="build", task=task.id,

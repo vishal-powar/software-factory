@@ -316,9 +316,11 @@ def cmd_sizecheck(args) -> int:
             continue
         before = list(t.files)
         r = build_loop.size_report(sup, ws, t, parts[t.part])
-        bad += not r["fits"]
-        print(f"task {t.id} {t.part:8} {'FITS' if r['fits'] else 'NO FIT':6} ~{r['tokens']:,} tokens  "
-              f"{', '.join(r['files'])}")
+        bad += not (r["fits"] or r["region"])
+        how = "FITS" if r["fits"] else "REGION" if r["region"] else "NO FIT"
+        print(f"task {t.id} {t.part:8} {how:6} ~{r['tokens']:,} tokens  {', '.join(r['files'])}")
+        if r["region"]:
+            print("    the files do not fit whole: the model edits the lines it picks (region edit)")
         if r["moved"]:
             print(f"    new code moves to a new file: {before} -> {t.files}")
         if r["fits"]:

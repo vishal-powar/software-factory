@@ -70,7 +70,7 @@ def _mock_reply(agent: str, task: int | None = None) -> str:
 
 def call_model(chain: str, messages: list[dict], *, log: EventLog, agent: str,
                phase: str | None = None, task: int | None = None,
-               temperature: float = 0.1, json_mode: bool = False) -> str:
+               temperature: float = 0.1, json_mode: bool = False, max_tokens: int | None = None) -> str:
     gw = config("models").get("gateway", {})
     if mock_llm():
         text = _mock_reply(agent, task)
@@ -83,14 +83,14 @@ def call_model(chain: str, messages: list[dict], *, log: EventLog, agent: str,
 
     entries = config("models")["chains"][chain]
     from core import guards as _g
-    est0 = sum(len(str(m.get("content", ""))) for m in messages) // 4 + 1500
+    est0 = sum(len(str(m.get("content", ""))) for m in messages) // 4 + (max_tokens or 1500)
     entries = _g.demote_slow(_g.order_by_room(entries, est0))  # room this minute first; slow models last
     # skip models this request cannot fit (their per-request limit, or one the API stated before): calling them only
     # earns a "Request too large" after retries (same rule as the builder, agents/builder.py)
     for e in [e for e in entries if _g.exhausted(e)]:
         log.emit("fallback", phase=phase, task=task, role=agent, skipped=e, reason="daily limit used up until reset")
         entries = [x for x in entries if x != e]
-    too_big = [e for e in entries if not _g.fits(e, est0)]
+    too_big = [e for e in entries if not _g.fits(e, est0, max_tokens or 0)]
     for e in too_big:
         log.emit("fallback", phase=phase, task=task, role=agent, skipped=e,
                  reason=f"request too large for this model's per-minute limit (~{est0} tokens estimated)")
@@ -120,8 +120,10 @@ def call_model(chain: str, messages: list[dict], *, log: EventLog, agent: str,
                 body["reasoning_effort"] = gw.get("reasoning_effort", "low")
             if json_mode:
                 body["response_format"] = {"type": "json_object"}
+            if max_tokens:                   # the reply counts against the same per-minute limit as the prompt
+                body["max_tokens"] = max_tokens
             from core import guards
-            est = sum(len(str(m.get("content", ""))) for m in messages) // 4 + 1500
+            est = sum(len(str(m.get("content", ""))) for m in messages) // 4 + (max_tokens or 1500)
             guards.pace(entry, est, guards.tpm_of(entry), log=log)
             t0 = time.monotonic()
             try:

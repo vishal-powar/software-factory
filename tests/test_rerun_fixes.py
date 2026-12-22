@@ -311,3 +311,25 @@ def test_a_pattern_file_stays_when_the_prompt_shrinks(monkeypatch, tmp_path):
     cmd = cmds[0]
     assert cmd[cmd.index("--map-tokens") + 1] == "0"
     assert [cmd[i + 1] for i, a in enumerate(cmd) if a == "--read"] == ["activity.ts"]   # the pattern, not the doc
+
+
+def test_sizecheck_reports_each_open_task(monkeypatch, tmp_path, capsys):
+    import json
+    import factory
+    from core import state as st, supervisor
+    rd = tmp_path / "r-1"
+    (rd / "docs").mkdir(parents=True)
+    (rd / "docs" / "requirements.json").write_text(json.dumps({"criteria": [{"id": "AC-1", "text": "list items"}]}))
+    ws = tmp_path / "ws"
+    (ws / "backend" / "app").mkdir(parents=True)
+    (ws / "backend" / "app" / "main.py").write_text("app = 1\n")
+    state = st.RunState(run_id="r-1", tasks=[st.Task(id=1, title="list", part="backend", criteria=["AC-1"],
+                                                       files=["app/main.py", "app/routes/items.py"]),
+                                               st.Task(id=2, title="old", part="backend", status="done")])
+    state.extra.update(workspace=str(ws), parts={"backend": "python-fastapi"})
+    st.save(rd, state)
+    monkeypatch.setattr(supervisor, "run_dir_for", lambda rid: rd)
+    monkeypatch.delenv("FACTORY_MOCK_LLM", raising=False)
+    assert factory.cmd_sizecheck(type("A", (), {"run_id": "r-1"})()) == 0
+    out = capsys.readouterr().out
+    assert "task 1 backend  FITS" in out and "app/main.py, app/routes/items.py" in out and "task 2" not in out

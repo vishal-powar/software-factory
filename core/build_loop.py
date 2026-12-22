@@ -934,6 +934,55 @@ def _wanted(pdir: Path, task: st.Task) -> tuple[list[str], list[str]]:
             [f for f in asked if (pdir / f).stat().st_size > BIG_FILE])
 
 
+def _task_conventions(sup, ws: Path, task: st.Task, stack: str, pdir: Path, prof: dict) -> str:
+    """The project's conventions for one task (or the stack's, in a new app) + the API contract."""
+    from core import contract
+    if sup.existing_repo:
+        from core import repo
+        part = next((p for p in sup.state.extra.get("detected", []) if p["role"] == task.part),
+                    {"dir": ".", "profile": prof})
+        conventions = repo.conventions(ws, {**part, "profile": prof}, task_text=task.title + " " + " ".join(
+            c["text"] for c in _criteria(sup, task.criteria)))
+    else:
+        conventions = _conventions(stack)
+        if task.part == "frontend":              # the Factory UI system (or the chosen CSS library) of a new app
+            from core import ui_libs
+            style = ui_libs.style_card(pdir, stack)
+            if style:
+                conventions = (conventions + "\n\n" + style).strip()
+    api = contract.text_for(sup.rd)
+    return (conventions + "\n\n" + api).strip() if api else conventions   # every part follows the same API
+
+
+def size_report(sup, ws: Path, task: st.Task, stack: str) -> dict:
+    """The size check build_one() runs before the tests, without tokens or side effects on disk: the smallest
+    builder prompt of the task, the models it fits, and where a big file would move the new code (task.files is
+    changed, as the build would). For `factory.py sizecheck`."""
+    from core import contract, guards
+    pdir, prof = part_info(sup, task.part, stack)
+    criteria = _criteria(sup, task.criteria)
+    if task.part == "backend" and contract.text_for(sup.rd):
+        criteria = contract.api_criteria(sup.rd, criteria)
+    conv = _task_conventions(sup, ws, task, stack, pdir, prof)
+
+    def smallest() -> int:
+        return builder_mod.smallest_prompt(pdir, task.model_dump(), criteria,
+                                           _call_conventions(sup, pdir, task, task.part, conv),
+                                           _builder_files(sup, pdir, task))[0]
+    moved = None
+    if sup.existing_repo and not builder_mod.smallest_fits(pdir, task.model_dump(), criteria,
+                                                           _call_conventions(sup, pdir, task, task.part, conv),
+                                                           _builder_files(sup, pdir, task), builder_mod.MARGIN):
+        moved = _place_in_new_file(pdir, task)
+    tokens = smallest()
+    spec = builder_mod.config("agents")["builder"]
+    chain = builder_mod.config("models")["chains"][spec["model_chain"]]
+    fits = sorted({e.split(":", 1)[1] for e in chain
+                   if guards.fits(e, round(tokens * builder_mod.MARGIN) + builder_mod.reserved_output(e, spec),
+                                  builder_mod.reserved_output(e, spec))})
+    return {"tokens": tokens, "fits": fits, "files": _builder_files(sup, pdir, task), "moved": moved}
+
+
 def _call_conventions(sup, pdir: Path, task: st.Task, role: str, conventions: str) -> str:
     """Everything the builder's instruction carries besides the task: conventions + outlines of big files the model
     asked for + the design brief + the UI library card. The size check before the tests counts this same text
@@ -994,27 +1043,11 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
     task.status = "building"
     sup.save()
     log = sup.log
-    if sup.existing_repo:
-        from core import repo
-        part = next((p for p in sup.state.extra.get("detected", []) if p["role"] == role), {"dir": ".", "profile": prof})
-        conventions = repo.conventions(ws, {**part, "profile": prof},
-                                       task_text=task.title + " " + " ".join(
-                                           c["text"] for c in _criteria(sup, task.criteria)))
-    else:
-        conventions = _conventions(stack)
-        if role == "frontend":                   # the Factory UI system (or the chosen CSS library) of a new app
-            from core import ui_libs
-            style = ui_libs.style_card(pdir, stack)
-            if style:
-                conventions = (conventions + "\n\n" + style).strip()
-
+    conventions = _task_conventions(sup, ws, task, stack, pdir, prof)
     criteria = _criteria(sup, task.criteria)
     from core import contract
-    api = contract.text_for(sup.rd)
-    if api:                                  # every part follows the same API (core/contract.py)
-        conventions = (conventions + "\n\n" + api).strip()
-        if role == "backend":
-            criteria = contract.api_criteria(sup.rd, criteria)
+    if role == "backend" and contract.text_for(sup.rd):
+        criteria = contract.api_criteria(sup.rd, criteria)
     from core import sizing
 
     def fits(crit, margin=builder_mod.MARGIN) -> bool:

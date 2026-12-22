@@ -292,6 +292,40 @@ def cmd_doctor(args) -> int:
     return 0 if all_ok else 1
 
 
+def cmd_sizecheck(args) -> int:
+    """The builder's size check on every open task of a planned run, on the run's workspace: FITS or NO FIT per
+    task, and where a big file moves the new code. No model calls, nothing written."""
+    from types import SimpleNamespace
+    from core import build_loop, state as st
+    from core.settings import config, path_setting
+    from core.supervisor import run_dir_for
+    rd = run_dir_for(args.run_id)
+    state = st.load(rd)
+    if not state or not state.tasks:
+        print(f"{args.run_id}: no planned tasks (plan the run first)")
+        return 1
+    for p in config("models")["providers"].values():     # no calls are made: a provider counts as having a key
+        if (p or {}).get("key_env"):
+            os.environ.setdefault(p["key_env"], "sizecheck")
+    sup = SimpleNamespace(rd=rd, run_id=args.run_id, state=state, existing_repo=bool(state.extra.get("detected")),
+                          read_json=lambda n: json.loads((rd / "docs" / n).read_text(encoding="utf-8")))
+    ws = Path(state.extra.get("workspace", path_setting("workspaces") / args.run_id))
+    parts, bad = state.extra.get("parts", {}), 0
+    for t in state.tasks:
+        if t.status in ("done", "dropped") or t.part not in parts:
+            continue
+        before = list(t.files)
+        r = build_loop.size_report(sup, ws, t, parts[t.part])
+        bad += not r["fits"]
+        print(f"task {t.id} {t.part:8} {'FITS' if r['fits'] else 'NO FIT':6} ~{r['tokens']:,} tokens  "
+              f"{', '.join(r['files'])}")
+        if r["moved"]:
+            print(f"    new code moves to a new file: {before} -> {t.files}")
+        if r["fits"]:
+            print(f"    fits: {', '.join(r['fits'])}")
+    return 1 if bad else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     os.chdir(ROOT)
     sys.path.insert(0, str(ROOT))
@@ -325,6 +359,9 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--no-change", action="store_true", help="skip the change request")
     sp = sub.add_parser("status", help="status report of a run (default: the latest)")
     sp.add_argument("run_id", nargs="?")
+    sz = sub.add_parser("sizecheck", help="would each planned task's smallest builder prompt fit a model? "
+                                          "(no tokens; run it before a real run on a big repo)")
+    sz.add_argument("run_id")
     q = sub.add_parser("quota", help="free-tier tokens left per model (reads local logs, no tokens)")
     q.add_argument("--live", action="store_true", help="also ask Groq (one 1-token call per model)")
     args = p.parse_args(argv)
@@ -334,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.setdefault("FACTORY_CONSOLE", "1")      # one line per step in the terminal
     return {"run": cmd_run, "resume": cmd_resume, "metrics": cmd_metrics, "doctor": cmd_doctor,
             "models": cmd_models, "quota": cmd_quota, "change": cmd_change, "status": cmd_status,
-            "practice": cmd_practice}[args.cmd](args)
+            "practice": cmd_practice, "sizecheck": cmd_sizecheck}[args.cmd](args)
 
 
 if __name__ == "__main__":

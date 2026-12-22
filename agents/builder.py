@@ -46,6 +46,7 @@ def _model_settings(model: str, spec: dict) -> Path:
         # 3000, not more: Groq counts prompt + max_tokens against the 8K tokens a minute, and 4000 made requests
         # "too large" for gpt-oss (rehearsal 12 Dec, library run f00a); low effort needs little room to think
         extra = f"    max_tokens: {max(3000, int(spec.get('max_output_tokens', 2500)))}\n    reasoning_effort: low\n"
+    p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(f"- name: {model}\n  extra_params:\n{extra}", encoding="utf-8")
     return p
 

@@ -120,8 +120,8 @@ def config(name: str) -> dict:
 
 
 def path_setting(key: str) -> Path:
-    """Absolute path for a key under factory.yaml `paths`."""
-    rel = config("factory")["paths"][key]
+    """Absolute path for a key under factory.yaml `paths`; FACTORY_<KEY>_DIR replaces it (tests: a temp folder)."""
+    rel = os.environ.get(f"FACTORY_{key.upper()}_DIR") or config("factory")["paths"][key]
     p = Path(rel)
     return p if p.is_absolute() else ROOT / p
 

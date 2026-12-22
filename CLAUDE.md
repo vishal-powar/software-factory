@@ -84,8 +84,10 @@ The twelve items from the 12 Dec final ("Factory improvements after the 12 Dec f
     `models.slow_seconds`, or 3x slower than the fastest) go last. A tiny prompt, not a builder-sized one: the fit of
     each prompt is checked per call, and a builder-sized prompt per model would eat a free tier's minute.
 11. The run's database container is stopped at the end (f5b3b45).
-12. Still open: rehearse on a repo as big as the real one. The rerun of the final is set up in
-    `C:\work\rerun-final` (see its RERUN.md); not started.
+12. Rehearsal on a repo as big as the real one: four reruns of the 12 Dec final on the Groq free tier (14 Dec),
+    all short of the contest result, because the judges' unlimited builder model is gone and this repo's files do
+    not fit Groq's ~8K-token request. What went wrong and what was fixed: `handoff.md`. Its issues 1-4 were fixed
+    on 22 Dec; before another real run, use `python factory.py sizecheck <run>` and a mock run on the repo.
 
 Added on 13-14 Dec (beyond the list):
 - Look and feel: four frontend starters (React, Vue, Angular, vanilla; `stacks/`), the Factory UI design system
@@ -100,6 +102,15 @@ Added on 13-14 Dec (beyond the list):
   (`C:\work\sunset-ui-addon`), each with INTEGRATE.md. The only add-on left is the GitHub issues poller
   (`addons.issues`): off by default since 14 Dec (it comments on every open issue); per run, the start form's
   "GitHub issues as change requests" or `--option issues=yes`.
+
+Added on 22 Dec (handoff.md issues 1-4 and next steps):
+- Builder: the task's new files go in the chat; big files not in the chat are hidden from Aider's "add file"
+  through an `--aiderignore` file, so a request cannot grow mid-call; a small pattern file (a sibling, up to 3 KB)
+  stays at the middle shrink levels; schema outlines carry column types.
+- One size count: the check before the tests and the builder use the same message (`builder.message`) and the
+  same conventions (`build_loop._call_conventions`).
+- `python factory.py sizecheck <run>`: each open task's smallest prompt against the builder's models, no tokens.
+- Tests write runs and workspaces to a temp folder (`tests/conftest.py`, `FACTORY_RUNS_DIR`/`FACTORY_WORKSPACES_DIR`).
 
 ## Useful facts
 

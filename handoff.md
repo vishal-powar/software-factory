@@ -123,6 +123,20 @@ the test writer still writes "weak" type-only assertions the judge keeps with a 
 
 ## 5. Next steps (in order)
 
+**Status on 22 Dec** (branch `post-contest-fixes`, not pushed):
+- Step 1 done: issue 1 (new files in the chat, named in the instruction) and issue 2 (big files hidden from
+  Aider's add-file step with `--aiderignore`; Aider 0.86 filters its addable files through it), commit 87d9a97.
+- Step 2 done: issue 4 (one message and one conventions function for the check and the builder; the UI library
+  card no longer replaces the outlines and the design brief), ac15d4b; issue 3 (a pattern file up to 3 KB at
+  shrink levels 1-2; typed schema outline), e3e5832.
+- Step 3: `python factory.py sizecheck <run>` added (f991847). On run ebdf it says NO FIT for task 2
+  (`VoyageDetailPage.tsx`, 9.5 KB, nothing registers the pages folder), which the old scratch check missed. The
+  mock run on the real repo is still to do.
+- Step 5, first part done: tests write runs to a temp folder (`tests/conftest.py`), 63decdb. It found a bug: the
+  builder wrote Aider's settings into `runs/` without creating the folder (a fresh clone has none).
+- Still open: step 3's mock run, step 4 (a bigger builder model), issues 5 and 6, the parked cleanup; a big
+  frontend page (task 2's case) has no way in yet besides a bigger model.
+
 1. Fix issue 1 (new files to Aider) and issue 2 (no mid-call adding). These two caused most of the last run's
    failures. Test with a mock of Aider's output, then the size check (below).
 2. Fix issue 4 (one shared size function) and issue 3 (a pattern file at every level; typed schema outline).

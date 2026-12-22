@@ -955,8 +955,9 @@ def _task_conventions(sup, ws: Path, task: st.Task, stack: str, pdir: Path, prof
             style = ui_libs.style_card(pdir, stack)
             if style:
                 conventions = (conventions + "\n\n" + style).strip()
-    api = contract.text_for(sup.rd)                 # every part follows the same API
-    return [(n, t) for n, t in (("conventions", conventions), ("API contract", api)) if t and t.strip()]
+    api = contract.text_for(sup.rd, task)           # every part follows the same API; the task gets its part of it
+    # the API the task builds or calls first: a wrong path or field fails the tests, a style slip rarely does
+    return [(n, t) for n, t in (("API contract", api), ("conventions", conventions)) if t and t.strip()]
 
 
 def size_report(sup, ws: Path, task: st.Task, stack: str) -> dict:
@@ -991,8 +992,8 @@ def size_report(sup, ws: Path, task: st.Task, stack: str) -> dict:
 
 def _call_conventions(sup, pdir: Path, task: st.Task, role: str,
                       sections: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Everything the builder's instruction carries besides the task, as sections in priority order: conventions,
-    API contract, outlines of big files the model asked for, the UI library card, the design brief. The builder
+    """Everything the builder's instruction carries besides the task, as sections in priority order: API contract,
+    conventions, outlines of big files the model asked for, the UI library card, the design brief. The builder
     keeps what its model's request holds (agents/builder.py: plan_prompt); the size check before the tests counts
     the same sections (rerun ebdf, 14 Dec: the check left out the brief and the card, passed, and the builder then
     found no model)."""

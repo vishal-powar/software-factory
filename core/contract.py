@@ -9,6 +9,7 @@ frontend tasks all read docs/contract.md. The step never stops a run: a failed c
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from core.settings import config
@@ -82,12 +83,31 @@ def routes(rd: Path) -> list[tuple[str, str]]:
     return out
 
 
-def text_for(rd: Path) -> str:
-    """The contract as a block for a prompt ("" when there is none)."""
-    c = load(rd)
+def text_for(rd: Path, task=None) -> str:
+    """The contract as a block for a prompt ("" when there is none). With a task: only what it builds or calls."""
+    c = for_task(load(rd), task) if task is not None else load(rd)
     if not c.get("endpoints") and not c.get("api_criteria"):
         return ""
     return "API CONTRACT (decided for this feature: use exactly these paths, fields and statuses):\n" + to_md(c)
+
+
+def for_task(c: dict, task) -> dict:
+    """The part of the contract one task needs: endpoints it builds, endpoints the tasks it depends on build, and
+    endpoints its title or criteria name; the API behaviour of its own criteria. A frontend task got the whole
+    contract or, on a small model, none of it (rerun ebdf, 14 Dec: ~430 tokens, left out). The whole contract when
+    nothing matches."""
+    ids = {task.id, *(getattr(task, "depends_on", None) or []), *(getattr(task, "soft_depends_on", None) or [])}
+    ac = c.get("api_criteria") or {}
+    words = lambda t: " " + re.sub(r"[^a-z0-9]+", " ", t.lower()) + " "
+    text = words(" ".join([task.title] + [str(ac.get(k, "")) for k in task.criteria]))
+
+    def named(path: str) -> bool:     # the path's last fixed part, as words: /voyages/:id/auto-plan -> "auto plan"
+        last = next((s for s in reversed(str(path).split("/")) if s and not s.startswith((":", "{"))), "")
+        return bool(last) and words(last) in text
+    eps = [e for e in c.get("endpoints") or [] if e.get("task") in ids or named(e.get("path", ""))]
+    if not eps:
+        return c
+    return {"endpoints": eps, "api_criteria": {k: v for k, v in ac.items() if k in task.criteria}}
 
 
 def api_criteria(rd: Path, criteria: list[dict]) -> list[dict]:

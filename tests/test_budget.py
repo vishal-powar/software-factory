@@ -124,3 +124,16 @@ def test_trailing_spaces_do_not_stop_a_match(tmp_path):
     (tmp_path / "a.py").write_text("def f():  \n    return 1\n")
     applied, _ = region_edit.apply_blocks(tmp_path, ["a.py"], [("a.py", "def f():\n    return 1", "def f():\n    return 2")])
     assert applied and (tmp_path / "a.py").read_text() == "def f():\n    return 2\n"
+
+
+def test_a_task_gets_the_part_of_the_contract_it_builds_or_calls():
+    from core import contract
+    from core import state as st
+    c = {"endpoints": [{"task": 1, "method": "POST", "path": "/plans"}, {"task": 7, "method": "GET", "path": "/users"},
+                       {"task": 8, "method": "GET", "path": "/ports"}],
+         "api_criteria": {"AC-1": "POST /plans returns 200", "AC-9": "GET /users lists users"}}
+    builds = contract.for_task(c, st.Task(id=1, title="plan endpoint", criteria=["AC-1"]))
+    assert [e["path"] for e in builds["endpoints"]] == ["/plans"] and list(builds["api_criteria"]) == ["AC-1"]
+    calls = contract.for_task(c, st.Task(id=2, title="Ports page", criteria=["AC-2"], soft_depends_on=[1]))
+    assert [e["path"] for e in calls["endpoints"]] == ["/plans", "/ports"]   # its dependency's, and the one it names
+    assert contract.for_task(c, st.Task(id=3, title="styling", criteria=[])) == c   # nothing matches: all of it

@@ -459,7 +459,8 @@ def plan_prompt(part_dir: Path, task: dict, criteria: list[dict], conventions, f
                 margin: float | None = None) -> dict | None:
     """The best prompt this model's request can hold, or None when even the required part does not fit.
     Required: the task, its criteria and notes, the files to edit (whole) and the new files. Then, best first, each
-    only while it fits: the first two context sections (project conventions, API contract), failure details, the
+    only while it fits: the first two context sections (the task's part of the API contract, project conventions),
+    failure details, the
     test files, the migration file, a pattern file, the other sections (outlines, UI card, design brief), the
     playbook, longer failure details, other reference files, the repo map. Optional parts are counted with `margin`
     (our estimate is only checked after the first call), the required part as it is."""

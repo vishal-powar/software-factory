@@ -184,6 +184,20 @@ out). Not done yet: cutting the API contract down to the lines a task calls (tod
 edit builds its prompt for the model with the most room, so a smaller model in the chain is not a fallback there;
 no real run has used the region edit yet.
 
+**Checks on 23 Dec, before any rerun** (86199aa, cefa425):
+- The API contract per task (`contract.for_task`), ahead of general conventions.
+- Mock run on the contest repo (no tokens): all tasks done, final check 32/32 and 9/9, both apps up.
+- Task 2 of rerun ebdf built with real Groq models on a throwaway clone (no remote), ~60K tokens in all. It found
+  and fixed: a cut reply re-sent unchanged to the model's other keys (reply size now learned per model); a refused
+  total teaching a watered-down undercount (only the prompt is compared now); reasoning settings keyed on "gpt-oss"
+  in the name (now models.yaml `reply`/`params`); cut replies logged as 0/0 tokens; the aiderignore file inside the
+  project; a region-edit skeleton that hid deep code, prose replies, and one-shot asking (now edit rounds with NEED).
+- Last results: whole file, gpt-oss-120b added the import and `<AutoPlanTab voyageId={v.id} />` to the page and
+  created the tab file; region edit at a forced 4K limit, qwen asked for more lines, then placed the tab in the
+  layout and created the tab file, but did not add the import (the compile check and fixer would catch it). Neither
+  result went through the gate: the gate needs the run's installed workspace.
+- Next: one full rerun with `python factory.py sizecheck <run>` once the plan exists.
+
 ## 6. Useful facts learned today
 - Aider prints paths from the git root (`apps/api/src/...`); a part's files are relative to its folder.
 - Aider wraps long lines: "Limit 7000, \nRequested 12569".

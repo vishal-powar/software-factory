@@ -39,7 +39,7 @@ first, builds with Aider, checks every task with gates, and pushes each green ta
 ## Checks before every commit
 
 ```
-python -m pytest -q                                   # ~12 min, all must pass (138 at hand-over, 273 on 22 Dec: 271 pass, 2 skipped)
+python -m pytest -q                                   # ~12 min, all must pass (138 at hand-over, 284 on 22 Dec: 282 pass, 2 skipped)
 FACTORY_MOCK_LLM=1 python factory.py practice --mock  # 7/7 PASS, no tokens used
 ```
 
@@ -111,6 +111,11 @@ Added on 22 Dec (handoff.md issues 1-4 and next steps):
   same conventions (`build_loop._call_conventions`).
 - `python factory.py sizecheck <run>`: each open task's smallest prompt against the builder's models, no tokens.
 - Tests write runs and workspaces to a temp folder (`tests/conftest.py`, `FACTORY_RUNS_DIR`/`FACTORY_WORKSPACES_DIR`).
+- Size is planned from the model, not tuned to a repo (handoff.md 5b): `guards.room(entry, reply)` is a model's
+  input room per request (itpm, tpm minus reply, `context` minus reply, limits the API stated);
+  `builder.plan_prompt` fills each model's request by priority (required part first: task, criteria, notes, files
+  to edit); when the files to edit fit no model whole, `agents/region_edit.py` edits them by the line ranges the
+  model picks from a skeleton. Tests at made-up limits: `tests/test_budget.py`.
 
 ## Useful facts
 

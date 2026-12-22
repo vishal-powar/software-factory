@@ -178,6 +178,12 @@ a file that must be edited and cannot fit (rerun ebdf task 2) had no way in at a
    the reason in numbers.
 4. Tests on made-up repos at made-up limits (4K, 8K, 32K, none), not on the contest repo.
 
+**Done on 22 Dec** (8c98dfb, 8b5ccbe): steps 1-4 above. On rerun ebdf, `sizecheck` now gives every task a way in
+(task 2 fits whole on qwen at ~4,200 tokens: conventions and UI card kept; API contract, design brief, repo map left
+out). Not done yet: cutting the API contract down to the lines a task calls (today it is all or nothing); the region
+edit builds its prompt for the model with the most room, so a smaller model in the chain is not a fallback there;
+no real run has used the region edit yet.
+
 ## 6. Useful facts learned today
 - Aider prints paths from the git root (`apps/api/src/...`); a part's files are relative to its folder.
 - Aider wraps long lines: "Limit 7000, \nRequested 12569".

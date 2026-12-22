@@ -154,6 +154,23 @@ def demote_slow(chain: list[str]) -> list[str]:
 _too_large: dict[str, int] = {}          # model -> its limit as the API stated it
 _too_large_kind: dict[str, str] = {}     # model -> "input" (an ITPM limit) or "total" (TPM, or not stated)
 _ratio = [1.0]                           # real prompt size / our estimate, learned from rejections
+_reply: dict[str, int] = {}              # model (without its key's provider) -> reply tokens it needs, learned
+
+
+def reply_tokens(entry: str, default: int) -> int:
+    """Reply tokens to ask this model for: what a cut reply taught us, else its configured `reply`, else default."""
+    return _reply.get(entry.split(":", 1)[-1]) or int(limits_of(entry).get("reply") or default)
+
+
+def note_reply_cut(entry: str, default: int) -> int:
+    """A reply cut at its limit: the model needs more room to answer. 1.5x, at most half of what one request may
+    hold (the rest stays for the prompt). Learned per model, not per key: another key of the same model would be cut
+    the same way (smoke test 23 Dec: qwen cut at 2,000 on all three keys). Returns the new reply size."""
+    now = reply_tokens(entry, default)
+    caps = [c for c in (tpm_of(entry), limits_of(entry).get("context")) if c]
+    cap = min(caps) // 2 if caps else now * 4
+    _reply[entry.split(":", 1)[-1]] = new = max(now, min(cap, int(now * 1.5)))
+    return new
 
 
 MID_CALL_ADD = re.compile(r"Add (file|url) to the chat\?|Added .* to the chat\.(?! \(read-only\))")
@@ -171,9 +188,14 @@ def note_too_large(entry: str, output: str, estimate: int, reserved: int = 0) ->
     limit, requested = int(m.group(1)), int(m.group(2))
     _too_large[entry] = min(limit, _too_large.get(entry, limit))
     _too_large_kind[entry] = "input" if re.search(r"ITPM|input tokens per minute", output) else "total"
-    base = estimate - reserved if _too_large_kind[entry] == "input" else estimate
+    # only the prompt is estimated; the reply asked for is exact. A total limit's "Requested" holds both, so the
+    # reply comes off it before comparing (smoke test 23 Dec: requested/estimate with the reply in both learned
+    # 1.21 for a 1.27 undercount, and the same refused request went to the model's other two keys)
+    base = estimate - reserved
+    if _too_large_kind[entry] != "input":
+        requested -= reserved
     later = "Tokens:" in output[:m.start()] or MID_CALL_ADD.search(output[:m.start()])   # an earlier call went through
-    if base > 0 and not later:
+    if base > 0 and requested > 0 and not later:
         _ratio[0] = max(_ratio[0], min(RATIO_CAP, requested / base))
     return True
 

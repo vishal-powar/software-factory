@@ -115,9 +115,9 @@ def call_model(chain: str, messages: list[dict], *, log: EventLog, agent: str,
         failures = 0
         while failures < gw.get("max_failures_per_model", 2):
             body = {"model": model, "messages": messages, "temperature": temperature}
-            if "gpt-oss" in model:
-                # reasoning models: low effort, or the reasoning can use the whole budget and leave no answer
-                body["reasoning_effort"] = gw.get("reasoning_effort", "low")
+            # the model's own request fields (models.yaml limits: params), e.g. a reasoning model's low effort, or
+            # the reasoning can use the whole budget and leave no answer
+            body.update(_g.limits_of(entry).get("params") or {})
             if json_mode:
                 body["response_format"] = {"type": "json_object"}
             if max_tokens:                   # the reply counts against the same per-minute limit as the prompt

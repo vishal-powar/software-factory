@@ -66,12 +66,15 @@ def test_optional_parts_come_in_by_priority(limits, tmp_path):
     assert order == plan["left_out"][-len(order):] or not order
 
 
-def test_skeleton_gets_shallower_to_fit():
-    text = "def a():\n    if x:\n        deep()\n    return 1\n" * 50
+def test_skeleton_keeps_the_shape_and_samples_deep_lines_to_fit():
+    text = "def a():\n    if x:\n        deep()\n    return 1\n" * 50          # 200 lines
     full = region_edit.skeleton(text, 10 ** 6)
     small = region_edit.skeleton(text, 300)
-    assert "deep()" in full and "deep()" not in small and small.startswith("1: def a():")
-    assert len(small) // 4 <= 300
+    assert full.count("deep()") == 50
+    rows = small.splitlines()
+    assert len(small) <= 300 * 4 and rows[0] == "1: def a():"
+    deep = [int(r.split(":")[0]) for r in rows if "deep()" in r]
+    assert 0 < len(deep) < 50 and max(deep) > 150             # some deep lines, spread to the end of the file
 
 
 def test_blocks_are_parsed_and_applied_only_when_unique(tmp_path):
@@ -110,7 +113,7 @@ def test_a_page_too_big_for_any_model_is_edited_by_region(limits, monkeypatch, t
                     "src/pages/Page.tsx\n<<<<<<< SEARCH\n  return (\n    <section>\n=======\n  return (\n"
                     "    <section>\n      <AutoPlanTab />\n>>>>>>> REPLACE\n"])
     sent = []
-    monkeypatch.setattr("llm.gateway.call_model", lambda chain, messages, **k: sent.append(messages[0]["content"])
+    monkeypatch.setattr("llm.gateway.call_model", lambda chain, messages, **k: sent.append(messages[-1]["content"])
                         or next(replies))
     ok, out = builder.build_task(tmp_path, {"id": 1, "title": "Add a tab"}, [], sections, None, files, log=_Log(),
                                  attempt=1, existing_repo=True, read_files=reads)
@@ -137,3 +140,66 @@ def test_a_task_gets_the_part_of_the_contract_it_builds_or_calls():
     calls = contract.for_task(c, st.Task(id=2, title="Ports page", criteria=["AC-2"], soft_depends_on=[1]))
     assert [e["path"] for e in calls["endpoints"]] == ["/plans", "/ports"]   # its dependency's, and the one it names
     assert contract.for_task(c, st.Task(id=3, title="styling", criteria=[])) == c   # nothing matches: all of it
+
+
+def test_a_cut_reply_gives_the_model_more_room(limits, monkeypatch):
+    monkeypatch.setattr(guards, "_reply", {})
+    assert guards.reply_tokens("k1:8k", 2000) == 2000
+    assert guards.note_reply_cut("k1:8k", 2000) == 3000
+    assert guards.reply_tokens("k2:8k", 2000) == 3000             # the same model on another key learned it too
+    assert guards.note_reply_cut("k1:8k", 2000) == 4000           # capped at half of the 8,000 a minute
+    assert guards.note_reply_cut("k1:8k", 2000) == 4000
+
+
+def test_token_counts_of_a_reply_cut_at_its_limit():
+    out = "Model has hit a token limit!\nInput tokens: ~6,201 of 131,072\nOutput tokens: ~1,820 of 16,384\n"
+    assert builder._tokens(out) == (6201, 1820)
+    assert builder._tokens("Tokens: 4.4k sent, 648 received.") == (4400, 648)
+
+
+def test_region_edit_asks_for_more_lines_once(limits, monkeypatch, tmp_path):
+    from tests.test_fixes_13dec import _Log
+    sections, files, reads = _repo(tmp_path, page_kb=9.5)
+    monkeypatch.setattr(region_edit, "config", lambda name: {"builder": SPEC})
+    replies = iter(['{"ranges": [{"file": "src/pages/Page.tsx", "start": 1, "end": 5}]}',
+                    "NEED src/pages/Page.tsx 200-210",
+                    "src/pages/Page.tsx\n<<<<<<< SEARCH\n    </section>\n=======\n      <Tab />\n    </section>\n"
+                    ">>>>>>> REPLACE\n"])
+    sent = []
+    monkeypatch.setattr("llm.gateway.call_model", lambda chain, messages, **k: sent.append(messages) or next(replies))
+    ok, out = region_edit.run(tmp_path, {"id": 1, "title": "Add a tab"}, [], sections, None, files, ["x:4k"],
+                              log=_Log(), attempt=1)
+    assert ok and "Applied edit to src/pages/Page.tsx" in out and len(sent) == 3
+    assert "lines 197-213 of" in sent[2][1]["content"] and sent[2][0]["role"] == "system"
+
+
+def test_a_refused_total_teaches_the_prompt_undercount(limits, monkeypatch):
+    out = "Request too large for model on tokens per minute (TPM): Limit 8000, Requested 8300"
+    assert guards.note_too_large("x:8k", out, 6873, 2000)
+    assert guards._ratio[0] == pytest.approx(6300 / 4873)          # prompt only: the 2,000 reply is exact
+    assert not guards.fits("x:8k", 6873, 2000)                      # so the same request is not sent again
+
+
+def test_region_edit_works_in_rounds(limits, monkeypatch, tmp_path):
+    from tests.test_fixes_13dec import _Log
+    sections, files, reads = _repo(tmp_path, page_kb=9.5)
+    monkeypatch.setattr(region_edit, "config", lambda name: {"builder": SPEC})
+    replies = iter(['{"ranges": [{"file": "src/pages/Page.tsx", "start": 190, "end": 210}]}',
+                    "src/pages/Page.tsx\n<<<<<<< SEARCH\n    </section>\n=======\n      <Tab />\n    </section>\n"
+                    ">>>>>>> REPLACE\nNEED src/pages/Page.tsx 1-2",
+                    "src/pages/Page.tsx\n<<<<<<< SEARCH\nexport function Page() {\n=======\nimport { Tab } from './Tab';\n"
+                    "export function Page() {\n>>>>>>> REPLACE\n"])
+    monkeypatch.setattr("llm.gateway.call_model", lambda chain, messages, **k: next(replies))
+    ok, out = region_edit.run(tmp_path, {"id": 1, "title": "Add a tab"}, [], sections, None, files, ["x:4k"],
+                              log=_Log(), attempt=1)
+    page = (tmp_path / "src" / "pages" / "Page.tsx").read_text()
+    assert ok and out.count("Applied edit to src/pages/Page.tsx") == 2
+    assert page.startswith("import { Tab } from './Tab';") and "<Tab />" in page
+
+
+def test_pick_replies_in_any_usual_shape():
+    want = [{"file": "a.ts", "start": 1, "end": 9}]
+    assert region_edit.picked_ranges('{"ranges": [{"file": "a.ts", "start": 1, "end": 9}]}') == want
+    assert region_edit.picked_ranges('[{"file": "a.ts", "start": 1, "end": 9}]') == want
+    assert region_edit.picked_ranges('Here: ```json\n{"file": "a.ts", "start": 1, "end": 9}\n```') == want
+    assert region_edit.picked_ranges("no idea") == []

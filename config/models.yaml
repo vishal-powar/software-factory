@@ -28,15 +28,17 @@ chains:
 # Free-tier daily limits, used by `python factory.py quota` (no model call needed).
 # tpd = tokens per day, rpd = requests per day. From console.groq.com/docs/rate-limits (Dec 2026).
 limits:
-  groq:openai/gpt-oss-120b: {tpd: 200000, rpd: 1000, tpm: 8000}   # tpm: tokens per minute, used for pacing
-  groq:openai/gpt-oss-20b:  {tpd: 200000, rpd: 1000, tpm: 8000}   # (core/guards.py: wait instead of a rejection)
-  groq:qwen/qwen3.8-27b:    {tpd: 200000, rpd: 1000, tpm: 8000, itpm: 7000}   # input tokens a minute
+# Per request: tpm/itpm (tokens / input tokens a minute), context (window), reply (reply tokens asked for; default:
+# agents.yaml builder max_output_tokens), params (extra request fields, e.g. a reasoning model's effort).
+# Reasoning models spend reply tokens on thinking: low effort, and 3,000 reply tokens (rehearsal 12 Dec, run 136d).
+  groq:openai/gpt-oss-120b: {tpd: 200000, rpd: 1000, tpm: 8000, reply: 3000, params: {reasoning_effort: low}}
+  groq:openai/gpt-oss-20b:  {tpd: 200000, rpd: 1000, tpm: 8000, reply: 3000, params: {reasoning_effort: low}}
+  groq:qwen/qwen3.8-27b:    {tpd: 200000, rpd: 1000, tpm: 8000, itpm: 7000}
 
 quota:
   typical_run_tokens: 150000   # used by `factory.py quota` to estimate runs left (190K on 10 Dec before fixes)
 
 gateway:
-  reasoning_effort: low        # gpt-oss models (Groq): keeps the hidden reasoning short; answers stay complete
   timeout_seconds: 120
   max_failures_per_model: 2     # then move to the next model in the chain
   max_backoff_seconds: 30       # cap on waiting for a retry-after header

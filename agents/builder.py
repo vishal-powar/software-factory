@@ -38,14 +38,13 @@ def _model_settings(model: str, spec: dict) -> Path:
     """Aider model settings: cap the output tokens it asks for. Groq counts prompt + requested output against the
     free tier's 8K tokens per minute; asking for a model's full 16K output made every request "too large"."""
     from core.settings import path_setting
+    from core import guards
     p = path_setting("runs") / ".aider.model.settings.yml"
-    extra = f"    max_tokens: {int(spec.get('max_output_tokens', 2500))}\n"
-    if "gpt-oss" in model:
-        # reasoning models spend output tokens on thinking first: with 2000 max and default effort they answered
-        # with nothing ("has hit a token limit", 0 output; rehearsal 12 Dec, run 136d)
-        # 3000, not more: Groq counts prompt + max_tokens against the 8K tokens a minute, and 4000 made requests
-        # "too large" for gpt-oss (rehearsal 12 Dec, library run f00a); low effort needs little room to think
-        extra = f"    max_tokens: {max(3000, int(spec.get('max_output_tokens', 2500)))}\n    reasoning_effort: low\n"
+    # the reply size and request fields come from the model's own config (models.yaml limits: reply, params) and
+    # from replies cut short (guards.note_reply_cut); `model` here is Aider's name, `entry` the chain's
+    entry = spec.get("_entry", model)
+    extra = f"    max_tokens: {reserved_output(entry, spec)}\n" + "".join(
+        f"    {k}: {v}\n" for k, v in (guards.limits_of(entry).get("params") or {}).items())
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(f"- name: {model}\n  extra_params:\n{extra}", encoding="utf-8")
     return p
@@ -93,6 +92,10 @@ def _tokens(text: str) -> tuple[int, int]:
                            text):
         sent += _num(s)
         recv += _num(r)
+    if not sent:        # a reply cut at its limit prints no "Tokens:" line, only "Input tokens: ~6,201 of 131,072"
+        i = re.search(r"Input tokens:\s*~?([\d.,]+k?)", text)
+        o = re.search(r"Output tokens:\s*~?([\d.,]+k?)", text)
+        sent, recv = (_num(i.group(1)) if i else 0), (_num(o.group(1)) if o else 0)
     return sent, recv
 
 
@@ -292,7 +295,7 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
                "--edit-format", spec.get("edit_format", "diff"), "--map-tokens",
                str(lv["map"]),
                *[a for f in (read_files or []) if (part_dir / f).exists() for a in ("--read", f)],
-               "--model-settings-file", str(_model_settings(aider_model(entry), spec)),
+               "--model-settings-file", str(_model_settings(aider_model(entry), {**spec, "_entry": entry})),
                "--timeout", str(int(spec.get("request_timeout_seconds", 240))),
                *_ignore_big(part_dir, lv["files"] + list(read_files or []), lv["room_left"]),
                *lv["files"]]
@@ -305,8 +308,8 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
             from llm.gateway import provider_endpoint
             base, key = provider_endpoint(provider)
             aider_env.update(OPENAI_API_BASE=base, OPENAI_API_KEY=key or "none")
-        if not guards.fits(entry, lv["size"], reserved_output(entry, spec)):
-            # a rejection earlier in this loop taught us a smaller limit: plan this model's prompt again
+        if not guards.fits(entry, lv["size"], reserved_output(entry, spec)) or lv["reply"] != reserved_output(entry, spec):
+            # a rejection earlier in this loop taught us a smaller limit, or a cut reply a bigger reply: plan again
             lv = plans[entry] = plan_prompt(part_dir, task, criteria, conventions, feedback, files, read_files,
                                             entry, spec, base_map)
             if not lv:
@@ -316,7 +319,7 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
             msg, read_files = lv["msg"], lv["read"]
             cmd = cmd[:cmd.index("--map-tokens") + 1] + [str(lv["map"])] + [
                 a for f in read_files if (part_dir / f).exists() for a in ("--read", f)] + \
-                ["--model-settings-file", str(_model_settings(aider_model(entry), spec)),
+                ["--model-settings-file", str(_model_settings(aider_model(entry), {**spec, "_entry": entry})),
                  "--timeout", str(int(spec.get("request_timeout_seconds", 240))),
                  *_ignore_big(part_dir, lv["files"] + read_files, lv["room_left"]), *lv["files"]]
             cmd[cmd.index("--message") + 1] = msg
@@ -348,6 +351,11 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         # an empty answer is not an answer: "has hit a token limit" with ~0 output tokens, or nothing received at
         # all, moves on to the next model in the same try instead of spending the try (rehearsal 12 Dec, 136d)
         empty = not applied and ("hit a token limit" in out or (recv == 0 and sent == 0 and code == 0))
+        if not applied and "hit a token limit" in out:      # cut short: the model gets more room to answer
+            n = guards.note_reply_cut(entry, int(spec.get("max_output_tokens", 2500)))
+            log.emit("guard", phase="build", task=task["id"], guard="reply cut",
+                     what=f"{entry}'s reply was cut at its limit; this model now gets {n} reply tokens and a "
+                          "smaller prompt")
         if applied or (code == 0 and not api_error and not empty):
             LAST_MODEL[task["id"]] = entry.split(":", 1)[1]
             wanted = [f for f in asked_files(out, part_dir) if f not in files]
@@ -379,8 +387,10 @@ def _ignore_big(part_dir: Path, keep: list[str], room_left: float) -> list[str]:
     big = [f for f in walk(part_dir) if f not in keep and (part_dir / f).stat().st_size / 4 > room_left]
     if not big:
         return []
-    out = part_dir / ".factory" / "aiderignore"
-    out.parent.mkdir(exist_ok=True)
+    from core.settings import path_setting       # outside the project: nothing of the factory's gets committed there
+    import hashlib
+    out = path_setting("runs") / f".aiderignore-{hashlib.sha1(str(part_dir.resolve()).encode()).hexdigest()[:10]}"
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("".join("/" + (part_dir / f).resolve().relative_to(root.resolve()).as_posix() + "\n" for f in big),
                    encoding="utf-8")
     return ["--aiderignore", str(out.resolve())]
@@ -513,6 +523,7 @@ def plan_prompt(part_dir: Path, task: dict, criteria: list[dict], conventions, f
         left_out = [n for n in left_out if n != "repo map"]
     tokens, msg, chat = size(p)
     return {"msg": msg, "files": chat, "read": p["reads"], "map": p["map"], "size": tokens, "left_out": left_out,
+            "reply": r,
             "room_left": guards.room(entry, r) - (tokens - r)}
 
 
@@ -578,7 +589,8 @@ def smallest_fits(part_dir: Path, task: dict, criteria: list[dict], conventions,
 def reserved_output(entry: str, spec: dict) -> int:
     """Output tokens Aider asks for (see _model_settings): Groq counts them against the limit with the prompt."""
     n = int(spec.get("max_output_tokens", 2500))
-    return max(3000, n) if "gpt-oss" in entry else n
+    from core import guards
+    return guards.reply_tokens(entry, n)
 
 
 def request_tokens(part_dir: Path, msg: str, files: list[str], read_files: list[str], map_tokens: int,

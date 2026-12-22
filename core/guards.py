@@ -189,20 +189,27 @@ def calibrate(estimated_prompt: int, actual_prompt: int) -> None:
     _ratio[0] = max(0.8, 0.7 * _ratio[0] + 0.3 * r) if r < _ratio[0] else max(_ratio[0], r)
 
 
-def fits(entry: str, estimate: int, reserved: int = 0) -> bool:
-    """False when this prompt cannot fit the model's per-minute limits (so calling it only wastes time).
-    estimate includes `reserved`, the reply tokens asked for. Groq counts the input alone against an input limit
-    (ITPM: qwen's 7,000) and input + reply against the token limit (TPM: 8,000). Counting the reply against the
-    input limit too wasted ~2,000 tokens of qwen's room (rerun e06b, 14 Dec: every task ~8,000, nothing fitted)."""
-    itpm, tpm = itpm_of(entry), tpm_of(entry)
+def room(entry: str, reserved: int = 0) -> float:
+    """The most input tokens (our chars/4 estimate) one request to this model may carry when `reserved` reply tokens
+    are asked for: the smallest of its input-per-minute limit, its tokens-per-minute limit minus the reply, its
+    context window minus the reply, and any limit the API itself stated; divided by how far our estimate undercounts
+    (_ratio). Infinite when nothing is known. Groq counts the input alone against an input limit (ITPM) and input +
+    reply against the token limit (TPM) (rerun e06b, 14 Dec: counting the reply twice left nothing fitting)."""
+    itpm, tpm, ctx = itpm_of(entry), tpm_of(entry), limits_of(entry).get("context")
     if entry in _too_large:                       # what the API itself said
         if _too_large_kind.get(entry) == "input":
             itpm = min(itpm or _too_large[entry], _too_large[entry])
         else:
             tpm = min(tpm or _too_large[entry], _too_large[entry])
             itpm = min(itpm or _too_large[entry], _too_large[entry]) if not reserved else itpm
-    inp = max(0, estimate - reserved) * _ratio[0]
-    return (not itpm or inp <= itpm) and (not tpm or inp + reserved <= tpm)
+    caps = [c for c in (itpm, tpm and tpm - reserved, ctx and ctx - reserved) if c]
+    return max(0.0, min(caps) / _ratio[0]) if caps else float("inf")
+
+
+def fits(entry: str, estimate: int, reserved: int = 0) -> bool:
+    """False when this prompt cannot fit the model's limits (so calling it only wastes time). estimate includes
+    `reserved`, the reply tokens asked for."""
+    return max(0, estimate - reserved) <= room(entry, reserved)
 
 
 # ---------------------------------------------------------------- daily limit (tokens/requests per day)
@@ -273,15 +280,18 @@ def exhausted(entry: str) -> bool:
     return _exhausted.get(entry, 0) > time.time()
 
 
-def itpm_of(entry: str) -> int | None:
+def limits_of(entry: str) -> dict:
+    """config/models.yaml `limits` of one model: tpm, itpm (tokens / input tokens a minute), context (window)."""
     from core.settings import config
-    return ((config("models").get("limits") or {}).get(entry) or {}).get("itpm")
+    return ((config("models").get("limits") or {}).get(entry) or {})
+
+
+def itpm_of(entry: str) -> int | None:
+    return limits_of(entry).get("itpm")
 
 
 def tpm_of(entry: str) -> int | None:
-    from core.settings import config
-    lim = (config("models").get("limits") or {}).get(entry) or {}
-    return lim.get("tpm")
+    return limits_of(entry).get("tpm")
 
 
 def now_iso() -> str:

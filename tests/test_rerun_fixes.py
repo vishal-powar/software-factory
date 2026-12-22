@@ -251,7 +251,7 @@ def test_a_big_asked_for_file_comes_as_an_outline(tmp_path):
     finally:
         builder.WANTED.pop(9, None)
     o = repo.outline(tmp_path, "src/db/schema.ts")
-    assert o.startswith('const voyages = pgTable("voyages", { col0, col1') and len(o) < 4100
+    assert o.startswith('const voyages = pgTable("voyages", { col0 text, col1 text') and len(o) < 6100
 
 
 def test_outline_lists_routes_at_any_depth(tmp_path):
@@ -292,3 +292,22 @@ def test_the_size_check_counts_what_the_builder_gets(tmp_path):
     look = design.text_for(run)
     assert look and text == "CONV\n\n" + look        # the brief and polish bar are counted
     assert build_loop._call_conventions(sup, tmp_path, t, "backend", "CONV") == "CONV"
+
+
+def test_schema_outline_has_column_types(tmp_path):
+    from core import repo
+    (tmp_path / "s.ts").write_text('export const voyages = pgTable("voyages", {\n  id: serial("id").primaryKey(),\n'
+                                   '  vesselId: text("vessel_id").notNull(),\n  status: voyageStatus("status"),\n});\n')
+    assert repo.outline(tmp_path, "s.ts") == 'const voyages = pgTable("voyages", { id serial, vesselId text, status voyageStatus }'
+
+
+def test_a_pattern_file_stays_when_the_prompt_shrinks(monkeypatch, tmp_path):
+    from tests.test_fixes_13dec import _builder_env, _Log as L
+    builder, cmds = _builder_env(monkeypatch, lambda m: 4000 if m == 0 else 20000)   # only map 0 levels fit
+    (tmp_path / "activity.ts").write_text("app.db.select()" * 10)
+    (tmp_path / "guide.md").write_text("docs")
+    builder.build_task(tmp_path, {"id": 1, "title": "t"}, [], "", None, [], log=L(), attempt=1,
+                       existing_repo=True, read_files=["guide.md", "activity.ts"])
+    cmd = cmds[0]
+    assert cmd[cmd.index("--map-tokens") + 1] == "0"
+    assert [cmd[i + 1] for i, a in enumerate(cmd) if a == "--read"] == ["activity.ts"]   # the pattern, not the doc

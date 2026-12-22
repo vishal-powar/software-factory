@@ -244,8 +244,14 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         return False, "no builder model can be used (no API key set for any model in the coder chain)"
     # step down instead of hammering an API that must refuse: full prompt, then a smaller repo map and no reference
     # files, then no repo map and short feedback (Groq rejected all 19 builder calls of the 12 Dec run as too large)
+    # one small pattern file (the new file's sibling: how this project queries its database, registers a route)
+    # stays at the middle levels (rerun ebdf, 14 Dec: without it the model wrote Drizzle calls that do not compile)
+    pattern = next((f for f in read_files or [] if not f.endswith(".md") and f != latest and (part_dir / f).is_file()
+                    and (part_dir / f).stat().st_size <= PATTERN_MAX), None)
+    keep = [f for f in (latest, pattern) if f]
     levels = [{"map": base_map, "read": list(read_files or []), "fb": 3500},
-              {"map": min(base_map, 256), "read": [latest] if latest else [], "fb": 1800},
+              {"map": min(base_map, 256), "read": keep, "fb": 1800},
+              {"map": 0, "read": keep, "fb": 900},
               {"map": 0, "read": [], "fb": 900},
               # the test files leave the chat: they stay on disk and the gate runs them; the builder gets their names
               # and the failing tests (rerun e06b, 14 Dec: a 9.5 KB page + the test file fitted no free-tier model)
@@ -374,6 +380,7 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
 
 
 BIG_FILE = 6000          # bytes: an existing file this large leaves little of a free-tier request for anything else
+PATTERN_MAX = 3000       # bytes: a pattern file kept at the smaller levels (~750 tokens)
 
 
 def _ignore_big(part_dir: Path, keep: list[str]) -> list[str]:

@@ -678,7 +678,7 @@ DECL_RX = re.compile(r"^(export\s+)?(default\s+)?(async\s+)?(const|let|function|
                      r"|^@(app|router)\.")
 
 
-def outline(pdir: Path, rel: str, max_chars: int = 4000) -> str:
+def outline(pdir: Path, rel: str, max_chars: int = 6000) -> str:
     """A big file in a few lines: its declarations, with the keys of each object it declares on one line
     ("users: id, email, name, role, ..."), routes it registers, functions it exports. For a file the model asked for
     that no request can hold whole (rerun 48ae, 14 Dec: schema.ts 15 KB, voyages.ts 10 KB)."""
@@ -697,8 +697,9 @@ def outline(pdir: Path, rel: str, max_chars: int = 4000) -> str:
             head, keys = line.strip().rstrip("{(").strip(), []
             head = re.sub(r"^export\s+", "", head)
             out.append(head if len(head) <= 70 else head[:67] + "...")
-        elif head and depth == 1 and (m := re.match(r"\s+(\w+)\s*[:(]", line)):
-            keys.append(m.group(1))
+        elif head and depth == 1 and (m := re.match(r"\s+(\w+)\s*(?::\s*(?:z\.)?(\w+)\s*\(|[:(])", line)):
+            # "voyageId: integer(...)" -> "voyageId integer": the column's type, not only its name (rerun ebdf)
+            keys.append(m.group(1) + (" " + m.group(2) if m.group(2) else ""))
         depth = max(0, depth + line.count("{") - line.count("}"))
     if head and keys:
         out[-1] += " { " + ", ".join(keys) + " }"

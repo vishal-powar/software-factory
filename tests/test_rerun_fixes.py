@@ -259,3 +259,21 @@ def test_outline_lists_routes_at_any_depth(tmp_path):
     (tmp_path / "r.ts").write_text('export const voyageRoutes = async (app) => {\n  app.get("/voyages", h);\n'
                                    '  app.post(`/voyages/:id/plan`, h);\n};\n')
     assert repo.outline(tmp_path, "r.ts").splitlines()[1:] == ["  GET /voyages", "  POST /voyages/:id/plan"]
+
+
+# ---------------------------------------------------------------- fourth rerun (r-20261214-091215-ebdf)
+def test_new_files_go_to_aider_and_big_files_are_hidden(monkeypatch, tmp_path):
+    import subprocess as sp
+    from tests.test_fixes_13dec import _builder_env, _Log as L
+    builder, cmds = _builder_env(monkeypatch, lambda m: 3000)
+    sp.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "src" / "routes").mkdir(parents=True)
+    (tmp_path / "src" / "app.ts").write_text("x")
+    (tmp_path / "src" / "routes" / "voyages.ts").write_text("y" * 11000)     # big: hidden from Aider's add-file
+    ok, _ = builder.build_task(tmp_path, {"id": 1, "title": "t"}, [], "", None,
+                               ["src/app.ts", "src/routes/autoPlan.ts"], log=L(), attempt=1, existing_repo=True)
+    cmd = cmds[0]
+    assert ok and cmd[-2:] == ["src/app.ts", "src/routes/autoPlan.ts"]      # the new file is in the chat
+    assert "New file(s) to create" in cmd[cmd.index("--message") + 1]
+    ignore = cmd[cmd.index("--aiderignore") + 1]
+    assert open(ignore).read() == "/src/routes/voyages.ts\n"

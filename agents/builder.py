@@ -230,6 +230,9 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
     if note:
         read_files = list(read_files or []) + ([latest] if latest not in (read_files or []) else [])
     existing = [f for f in files if (part_dir / f).exists()]
+    # the task's new files go in the chat too (Aider creates them empty): without them the model asked for the big
+    # file it thought it had to edit (rerun ebdf, 14 Dec: autoPlan.ts missing -> "add voyages.ts to the chat")
+    new = [f for f in files if not (part_dir / f).exists() and not is_test_file(f)]
     from core import guards
     base_map = int(spec.get("map_tokens_existing", 2048) if existing_repo else spec.get("map_tokens", 1024))
     usable = [e for e in chain if _usable(e, log, task["id"])]
@@ -257,7 +260,9 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         if tests_out:
             msg += ("\n\nThe tests for this task are in " + ", ".join(tests_out) + " (not shown, do not edit them): "
                     "they must pass. Follow the acceptance criteria and the API contract exactly.")
-        lv["files"] = [f for f in existing if f not in tests_out]
+        if new:
+            msg += "\n\nNew file(s) to create, empty in the chat: " + ", ".join(new) + ". Put the task's new code there."
+        lv["files"] = [f for f in existing if f not in tests_out] + new
         sizes = {e: request_tokens(part_dir, msg, lv["files"], lv["read"], lv["map"], reserved_output(e, spec))
                  for e in usable}
         fitting = [e for e in guards.demote_slow(guards.order_by_room(usable, max(sizes.values() or [0])))
@@ -311,6 +316,7 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
                *[a for f in (read_files or []) if (part_dir / f).exists() for a in ("--read", f)],
                "--model-settings-file", str(_model_settings(aider_model(entry), spec)),
                "--timeout", str(int(spec.get("request_timeout_seconds", 240))),
+               *_ignore_big(part_dir, lv["files"] + list(read_files or [])),
                *lv["files"]]
         # BROWSER: a harmless command, so Aider cannot open Groq/Aider help pages in the user's browser on a 429
         aider_env = {**os.environ, "PYTHONIOENCODING": "utf-8",
@@ -370,6 +376,27 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
             log.emit("fallback", phase="build", task=task["id"], role="builder", frm=entry, to=chain[i + 1],
                      reason=last[-300:], **({"fail_fast": True} if cut else {}))
     return False, last
+
+
+BIG_FILE = 6000          # bytes: an existing file this large leaves little of a free-tier request for anything else
+
+
+def _ignore_big(part_dir: Path, keep: list[str]) -> list[str]:
+    """["--aiderignore", file] hiding the part's big files that are not in the chat, so Aider cannot add one the
+    model asks for and resend a request no model takes (reruns 041f, 48ae, ebdf: 12-20K tokens refused). The model's
+    ask is still read (asked_files) and the file comes as an outline next attempt. The repo map loses those files too."""
+    from core.repo import walk
+    root = next((p for p in [part_dir, *part_dir.parents] if (p / ".git").exists()), None)
+    if root is None:
+        return []
+    big = [f for f in walk(part_dir) if f not in keep and (part_dir / f).stat().st_size > BIG_FILE]
+    if not big:
+        return []
+    out = part_dir / ".factory" / "aiderignore"
+    out.parent.mkdir(exist_ok=True)
+    out.write_text("".join("/" + (part_dir / f).resolve().relative_to(root.resolve()).as_posix() + "\n" for f in big),
+                   encoding="utf-8")
+    return ["--aiderignore", str(out.resolve())]
 
 
 LAST_MODEL: dict = {}        # task id -> the model (without provider/key) whose edit the last attempt used

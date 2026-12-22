@@ -903,7 +903,7 @@ def _restore_test_fields(ws: Path, rel: str, base: str) -> bool:
     return changed
 
 
-BIG_FILE = 6000          # bytes: an existing file this large leaves little of a free-tier request for anything else
+BIG_FILE = builder_mod.BIG_FILE
 _STOP = {"add", "adds", "backend", "frontend", "service", "services", "route", "routes", "api", "the", "and", "for",
          "endpoint", "endpoints", "implement", "create", "expose", "new", "a", "an", "to", "of", "in", "with", "on",
          "part", "rest", "logic", "support", "build", "make", "update", "page", "tab", "component", "ui", "client"}
@@ -1117,6 +1117,9 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
                                           log=log, attempt=attempt, existing_repo=sup.existing_repo,
                                           read_files=read, timeout=min(600.0, spare - _GATE_S),
                                           avoid_model=avoid, prefer_model=prefer)
+        for f in task.files:                # a new file Aider created but the model left empty is no edit
+            if (pdir / f).is_file() and (pdir / f).stat().st_size == 0 and f not in test_files:
+                (pdir / f).unlink()
         if not ran:
             log.emit("edit_errors", phase="build", task=task.id, attempt=attempt, errors=[out[-400:]])
         if not ran and out.startswith("NO_MODEL_FITS"):

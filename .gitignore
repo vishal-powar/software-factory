@@ -23,3 +23,4 @@ config/ui-overrides.yaml.tmp
 config/local.yaml
 config/local.yaml.tmp
 .env.tmp
+graphify-out/

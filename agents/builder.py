@@ -255,13 +255,8 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         tests_out = [f for f in existing if lv.get("no_tests") and is_test_file(f)]
         if lv.get("no_tests") and not tests_out:
             continue
-        msg = instruction(task, criteria, conventions, _short(feedback, lv["fb"]), compact=bool(lv.get("no_tests"))) \
-            + ("\n\n" + note if note else "")
-        if tests_out:
-            msg += ("\n\nThe tests for this task are in " + ", ".join(tests_out) + " (not shown, do not edit them): "
-                    "they must pass. Follow the acceptance criteria and the API contract exactly.")
-        if new:
-            msg += "\n\nNew file(s) to create, empty in the chat: " + ", ".join(new) + ". Put the task's new code there."
+        msg = message(task, criteria, conventions, _short(feedback, lv["fb"]), bool(lv.get("no_tests")), note,
+                      tests_out, new)
         lv["files"] = [f for f in existing if f not in tests_out] + new
         sizes = {e: request_tokens(part_dir, msg, lv["files"], lv["read"], lv["map"], reserved_output(e, spec))
                  for e in usable}
@@ -444,12 +439,28 @@ def is_test_file(rel: str) -> bool:
     return bool(TEST_RX.search(rel))
 
 
+def message(task: dict, criteria: list[dict], conventions: str, feedback: str | None, compact: bool, note: str,
+            tests_out: list[str], new: list[str]) -> str:
+    """The builder's message at one size level: build_task() sends it, smallest_prompt() counts it."""
+    msg = instruction(task, criteria, conventions, feedback, compact=compact) + ("\n\n" + note if note else "")
+    if tests_out:
+        msg += ("\n\nThe tests for this task are in " + ", ".join(tests_out) + " (not shown, do not edit them): "
+                "they must pass. Follow the acceptance criteria and the API contract exactly.")
+    if new:
+        msg += "\n\nNew file(s) to create, empty in the chat: " + ", ".join(new) + ". Put the task's new code there."
+    return msg
+
+
 def smallest_prompt(part_dir: Path, task: dict, criteria: list[dict], conventions: str,
                     files: list[str]) -> tuple[int, dict]:
     """Tokens of the builder's smallest prompt (the last level: no map, no reference or test files, no feedback,
-    the reply reserved) on the model that takes it most easily: the same numbers build_task() uses."""
+    the reply reserved): the same message and files build_task() sends at that level. conventions must be the
+    text the builder gets (core/build_loop.py: _call_conventions)."""
     spec = config("agents")["builder"]
-    msg = instruction(task, criteria, conventions, None, compact=True)
+    note, _ = migration_hint(part_dir, files)
+    new = [f for f in files if not (part_dir / f).exists() and not is_test_file(f)]
+    tests_out = [f for f in files if (part_dir / f).exists() and is_test_file(f)]
+    msg = message(task, criteria, conventions, None, True, note, tests_out, new)
     existing = [f for f in files if (part_dir / f).exists() and not is_test_file(f)]
     return request_tokens(part_dir, msg, existing, [], 0, 0), spec
 

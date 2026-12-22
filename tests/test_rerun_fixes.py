@@ -213,7 +213,7 @@ def test_the_builders_last_level_leaves_the_tests_out(tmp_path):
     base, _ = builder.smallest_prompt(tmp_path, {"id": 1, "title": "t"}, [], "", ["a.ts", "test/a.test.ts"])
     with_tests = builder.request_tokens(tmp_path, builder.instruction({"id": 1, "title": "t"}, [], "", None, compact=True),
                                         ["a.ts", "test/a.test.ts"], [], 0, 0)
-    assert with_tests - base == 1000                        # the 4,000-character test file is not counted
+    assert 900 < with_tests - base < 1000      # the 4,000-character test file is not counted, its one-line note is
 
 
 def test_fresh_check_uses_the_long_temp_path():
@@ -277,3 +277,18 @@ def test_new_files_go_to_aider_and_big_files_are_hidden(monkeypatch, tmp_path):
     assert "New file(s) to create" in cmd[cmd.index("--message") + 1]
     ignore = cmd[cmd.index("--aiderignore") + 1]
     assert open(ignore).read() == "/src/routes/voyages.ts\n"
+
+
+def test_the_size_check_counts_what_the_builder_gets(tmp_path):
+    from types import SimpleNamespace
+    from core import build_loop, design
+    from core import state as st
+    run = tmp_path / "run"
+    (run / "docs").mkdir(parents=True)
+    (run / "docs" / "design.md").write_text("# Design\n" + "brief " * 400)
+    sup = SimpleNamespace(rd=run, existing_repo=False)
+    t = st.Task(id=1, title="t", part="frontend")
+    text = build_loop._call_conventions(sup, tmp_path, t, "frontend", "CONV")
+    look = design.text_for(run)
+    assert look and text == "CONV\n\n" + look        # the brief and polish bar are counted
+    assert build_loop._call_conventions(sup, tmp_path, t, "backend", "CONV") == "CONV"

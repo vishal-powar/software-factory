@@ -934,6 +934,29 @@ def _wanted(pdir: Path, task: st.Task) -> tuple[list[str], list[str]]:
             [f for f in asked if (pdir / f).stat().st_size > BIG_FILE])
 
 
+def _call_conventions(sup, pdir: Path, task: st.Task, role: str, conventions: str) -> str:
+    """Everything the builder's instruction carries besides the task: conventions + outlines of big files the model
+    asked for + the design brief + the UI library card. The size check before the tests counts this same text
+    (rerun ebdf, 14 Dec: the check left out the brief and the card, passed, and the builder then found no model).
+    The card used to replace the outlines and the brief instead of adding to them."""
+    text = conventions
+    if sup.existing_repo:
+        from core import repo
+        text += "".join(f"\n\nOutline of {f} (too large to show whole; use only the names listed; do not ask "
+                        f"for the file):\n{repo.outline(pdir, f)}" for f in _wanted(pdir, task)[1])
+    if role == "frontend":                      # builder only: the design brief + polish bar (core/design.py)
+        from core import design
+        look = design.text_for(sup.rd)
+        if look:
+            text = (text + "\n\n" + look).strip()
+        if sup.existing_repo:
+            from core import ui_libs
+            libs = ui_libs.find(pdir)
+            if libs:
+                text = (text + "\n\n" + ui_libs.card(libs)).strip()
+    return text
+
+
 def _place_in_new_file(pdir: Path, task: st.Task) -> str | None:
     """A big existing file that no model's request can hold (rerun e06b, 14 Dec: voyages.ts, 11 KB, in every backend
     task): put the new code in a NEW sibling file and register it in the file that registers its siblings (app.ts,
@@ -995,8 +1018,9 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
     from core import sizing
 
     def fits(crit, margin=builder_mod.MARGIN) -> bool:
-        return builder_mod.smallest_fits(pdir, task.model_dump(), crit, conventions, _builder_files(sup, pdir, task),
-                                         margin)
+        return builder_mod.smallest_fits(pdir, task.model_dump(), crit, _call_conventions(sup, pdir, task, role,
+                                                                                          conventions),
+                                         _builder_files(sup, pdir, task), margin)
     if retry_tests is None and not fits(criteria) and sup.existing_repo:
         note = _place_in_new_file(pdir, task)              # a big file is the reason: new code goes in a new file
         if note:
@@ -1017,7 +1041,8 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
         criteria = [c for c in criteria if c["id"] in task.criteria]
     if retry_tests is None and not fits(criteria, 1.0):
         # no tests are written for a task no model can build (rerun e06b: ~80K tokens of tests for such tasks)
-        base, _ = builder_mod.smallest_prompt(pdir, task.model_dump(), criteria, conventions,
+        base, _ = builder_mod.smallest_prompt(pdir, task.model_dump(), criteria,
+                                              _call_conventions(sup, pdir, task, role, conventions),
                                               _builder_files(sup, pdir, task))
         big = sorted([f for f in _builder_files(sup, pdir, task) if (pdir / f).is_file()],
                      key=lambda f: -(pdir / f).stat().st_size)[:2]
@@ -1082,27 +1107,17 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
                     told_must = must
                 files = files + must
         read = []
-        conv_call = conventions
+        conv_call = _call_conventions(sup, pdir, task, role, conventions)
         big_asked = _wanted(pdir, task)[1] if sup.existing_repo else []
-        if big_asked:                           # what the model asked to see, in a size any request can hold
-            from core import repo
-            conv_call += "".join(f"\n\nOutline of {f} (too large to show whole; use only the names listed; do not ask "
-                                 f"for the file):\n{repo.outline(pdir, f)}" for f in big_asked)
-            if big_asked != told_outline:
-                log.emit("notice", phase="build", task=task.id,
-                         what="the model asked for large files; it gets their outline: " + ", ".join(big_asked))
-                told_outline = big_asked
-        if role == "frontend":                      # builder only: the design brief + polish bar (core/design.py)
-            from core import design
-            look = design.text_for(sup.rd)
-            if look:
-                conv_call = (conv_call + "\n\n" + look).strip()
+        if big_asked and big_asked != told_outline:
+            log.emit("notice", phase="build", task=task.id,
+                     what="the model asked for large files; it gets their outline: " + ", ".join(big_asked))
+            told_outline = big_asked
         if sup.existing_repo and role == "frontend":    # the project's UI library's own docs for agents, if shipped
             from core import ui_libs
             libs = ui_libs.find(pdir)
             if libs:
                 read = ui_libs.docs(pdir, task.title + " " + " ".join(c["text"] for c in criteria))
-                conv_call = (conventions + "\n\n" + ui_libs.card(libs)).strip()
                 if attempt == 1:
                     log.emit("notice", phase="build", task=task.id,
                              what="UI library docs for the builder: " + (", ".join(read) or "card only"))

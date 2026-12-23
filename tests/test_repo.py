@@ -1,4 +1,5 @@
 """Existing-repo mode: detection, test file naming, JUnit ids, changed-file lint. No network, no installs."""
+import pytest
 import json
 import subprocess
 
@@ -90,6 +91,7 @@ def test_prepare_clones_on_a_branch_and_leaves_original_alone(tmp_path):
     assert ".venv/" in (ws / ".git" / "info" / "exclude").read_text()
 
 
+@pytest.mark.slow    # a whole mock factory run (~1-2 min)
 def test_change_request_api_saves_and_counts_as_input_not_intervention(tmp_path, monkeypatch):
     import os
     os.environ["FACTORY_MOCK_LLM"] = "1"
@@ -244,6 +246,7 @@ def test_rule_checks_find_problems_only_in_added_lines(tmp_path):
     assert not any(r == "SF-CLEAN-01" for r, _ in found)          # the old TODO was not added by us
 
 
+@pytest.mark.slow    # a whole mock factory run (~1-2 min)
 def test_review_runs_in_mock_run_and_reaches_scorecard():
     import os
     os.environ["FACTORY_MOCK_LLM"] = "1"

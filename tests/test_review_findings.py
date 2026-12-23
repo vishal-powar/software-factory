@@ -1,4 +1,5 @@
 """Fixes from the independent review (11 Dec)."""
+import pytest
 import json
 
 
@@ -10,6 +11,7 @@ def test_ai_review_off_even_when_yaml_reads_false():
     assert _ai_mode(config("factory")["quality"]["review"]) == "blocking"   # second-model check on (contest)
 
 
+@pytest.mark.slow    # a whole mock factory run (~1-2 min)
 def test_a_crashing_task_does_not_end_the_run_and_the_report_is_written(monkeypatch):
     import os
     os.environ["FACTORY_MOCK_LLM"] = "1"
@@ -29,6 +31,7 @@ def test_a_crashing_task_does_not_end_the_run_and_the_report_is_written(monkeypa
     assert (run_dir_for(rid) / "docs" / "SUMMARY.md").exists()
 
 
+@pytest.mark.slow    # a whole mock factory run (~1-2 min)
 def test_report_is_salvaged_after_a_crash(monkeypatch):
     import os
     os.environ["FACTORY_MOCK_LLM"] = "1"

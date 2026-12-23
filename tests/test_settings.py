@@ -77,6 +77,7 @@ def test_put_validates_everything_and_saves_all_or_nothing(overrides):
     assert (_sha("factory.yaml"), _sha("agents.yaml")) == before             # base files untouched
 
 
+@pytest.mark.slow    # a whole mock factory run (~1-2 min)
 def test_a_run_records_its_settings_as_input(overrides):
     import yaml
     from fastapi.testclient import TestClient
@@ -97,6 +98,7 @@ def test_a_run_records_its_settings_as_input(overrides):
     assert m["start_options"] >= 1 and m["human_interventions"] == 0
 
 
+@pytest.mark.slow    # a whole mock factory run (~1-2 min)
 def test_tries_per_task_setting_reaches_the_run(overrides):
     from fastapi.testclient import TestClient
 

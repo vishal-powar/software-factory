@@ -1,4 +1,5 @@
 """Tests for the core. Run: pytest -q"""
+import pytest
 import json
 import os
 
@@ -75,6 +76,7 @@ def test_blueprint_overrides_win_and_budget_capped():
     assert bp.budgets.minutes <= cap["run_minutes"] and bp.budgets.max_attempts <= cap["task_attempts"]
 
 
+@pytest.mark.slow    # a whole mock factory run (~1-2 min)
 def test_full_mock_run(tmp_path, monkeypatch):
     from core import settings
     from core.supervisor import Supervisor, create_run, run_dir_for
@@ -95,6 +97,7 @@ def test_full_mock_run(tmp_path, monkeypatch):
     assert (rd / "blueprint.yaml").exists()
 
 
+@pytest.mark.slow    # a whole mock factory run (~1-2 min)
 def test_app_is_stopped_after_its_end_of_run_check(monkeypatch):
     """The runtime check still proves the app starts, but the app is not left running: "Run app" starts it."""
     import httpx

@@ -1,4 +1,5 @@
 """The dashboard's /api/* adapter answers in the shapes ui/themes/default/dashboard.js reads."""
+import pytest
 import os
 
 os.environ["FACTORY_MOCK_LLM"] = "1"
@@ -9,6 +10,7 @@ from control.api import app  # noqa: E402
 from core.supervisor import Supervisor, create_run  # noqa: E402
 
 
+@pytest.mark.slow    # a whole mock factory run (~1-2 min)
 def test_dashboard_endpoints_after_a_mock_run():
     rid = create_run("Build a todo API", {"auth": "mock"})
     Supervisor(rid).run()
@@ -34,6 +36,7 @@ def test_dashboard_endpoints_after_a_mock_run():
     assert c.post("/api/answer", json={"text": "x"}).json()["ok"] is False   # no open question
 
 
+@pytest.mark.slow    # a whole mock factory run (~1-2 min)
 def test_themes_status_report_and_app_endpoints():
     c = TestClient(app)
     assert c.get("/").status_code == 200 and c.get("/?theme=starter").status_code == 200
@@ -49,6 +52,7 @@ def test_themes_status_report_and_app_endpoints():
     c.post(f"/api/app/stop?run={rid}")
 
 
+@pytest.mark.slow    # a whole mock factory run (~1-2 min)
 def test_run_app_gives_the_api_docs_url_of_a_backend():
     """An API-only app has nothing at "/": "Run app" opens its docs page, which the stack profile names."""
     rid = create_run("Build a todo API", None)

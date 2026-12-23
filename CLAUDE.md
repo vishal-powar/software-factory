@@ -36,12 +36,17 @@ first, builds with Aider, checks every task with gates, and pushes each green ta
 - A practice run on the contest repo must not be able to push: use a local clone with its remote removed
   (`git remote remove origin`) and Push = No.
 
-## Checks before every commit
+## Checks
 
 ```
-python -m pytest -q                                   # ~12 min, all must pass (138 at hand-over, 291 on 23 Dec: 289 pass, 2 skipped)
-FACTORY_MOCK_LLM=1 python factory.py practice --mock  # 7/7 PASS, no tokens used
+python -m pytest -q -m "not slow"                     # quick lane, ~2 min: after each change (279 tests)
+python -m pytest -q                                   # full suite, ~17 min: once before a push (291 on 23 Dec: 289 pass, 2 skipped)
+FACTORY_MOCK_LLM=1 python factory.py practice --mock  # 7/7 PASS: once before a push
 ```
+
+None of these calls a model: they use no API tokens. The 11 tests marked `slow` each run a whole mock factory run
+(Docker, app start) and take ~95% of the suite's time; the quick lane leaves them out. Run one check at a time:
+several at once share Docker and take far longer.
 
 ## What happened in the final run (12 Dec) and what is already fixed
 

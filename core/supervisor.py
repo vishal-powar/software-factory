@@ -627,6 +627,31 @@ class Supervisor:
         tasks = self.state.tasks
         self.doc("plan.json", json.dumps({"tasks": [t.model_dump() for t in tasks]}, indent=2), "plan")
         self.doc("plan.md", planning.plan_md({"tasks": [t.model_dump() for t in tasks]}), "plan")
+        self._size_report()
+
+    def _size_report(self) -> None:
+        """Each planned task against the builder's models, before any build token is spent: FITS (whole files),
+        REGION (a file too large to send whole: region edit) or NO FIT, one line per task in the log. The same check
+        build_one() runs before each task's tests (`python factory.py sizecheck` prints it on demand). On copies of
+        the tasks: the plan itself does not change here. A failure here never stops the run."""
+        from core.settings import path_setting
+        ws = Path(self.state.extra.get("workspace", path_setting("workspaces") / self.run_id))
+        parts = self.state.extra.get("parts") or {}
+        for t in self.state.tasks:
+            if t.part not in parts or t.status in ("done", "dropped"):
+                continue
+            try:
+                r = build_loop.size_report(self, ws, t.model_copy(deep=True), parts[t.part])
+            except Exception as e:  # noqa: BLE001
+                self.log.emit("notice", phase="plan", task=t.id, what=f"size check skipped: {e}")
+                continue
+            how = ("FITS: " + ", ".join(r["fits"]) if r["fits"] else
+                   "REGION: a file is too large to send whole; the model edits the lines it picks" if r["region"] else
+                   "NO FIT: no builder model can take it; it will be stuck before its tests are written")
+            self.log.emit("guard", phase="plan", task=t.id, guard="task size",
+                          what=f"~{r['tokens']:,} tokens required; {how}"
+                               + (f"; new code goes to a new file ({r['moved'].split(':', 1)[1].strip()[:120]})"
+                                  if r["moved"] else ""))
 
     def _exists_before(self, part: str, rel: str) -> bool:
         """Does this file exist in that part's folder (before the build)? For the dependency check."""

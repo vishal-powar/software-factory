@@ -203,3 +203,26 @@ def test_pick_replies_in_any_usual_shape():
     assert region_edit.picked_ranges('[{"file": "a.ts", "start": 1, "end": 9}]') == want
     assert region_edit.picked_ranges('Here: ```json\n{"file": "a.ts", "start": 1, "end": 9}\n```') == want
     assert region_edit.picked_ranges("no idea") == []
+
+
+def test_the_plan_phase_logs_a_size_line_per_task(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from core import build_loop, supervisor
+    from core import state as st
+    from tests.test_fixes_13dec import _Log
+    results = {1: {"tokens": 3000, "fits": ["qwen"], "region": False, "moved": None},
+               2: {"tokens": 9000, "fits": [], "region": True, "moved": None},
+               3: {"tokens": 99000, "fits": [], "region": False, "moved": None}}
+
+    def fake(sup, ws, task, stack):
+        task.files.append("changed.ts")                     # a copy: the plan must not change
+        return results[task.id]
+    monkeypatch.setattr(build_loop, "size_report", fake)
+    tasks = [st.Task(id=i, title=f"t{i}", part="backend") for i in (1, 2, 3)]
+    sup = SimpleNamespace(state=SimpleNamespace(tasks=tasks, extra={"workspace": str(tmp_path),
+                                                                    "parts": {"backend": "x"}}),
+                          run_id="r", log=_Log())
+    supervisor.Supervisor._size_report(sup)
+    lines = [d["what"] for t, d in sup.log.events if d.get("guard") == "task size"]
+    assert lines[0].endswith("FITS: qwen") and "REGION" in lines[1] and "NO FIT" in lines[2]
+    assert all(t.files == [] for t in tasks)

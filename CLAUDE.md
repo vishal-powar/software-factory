@@ -39,8 +39,8 @@ first, builds with Aider, checks every task with gates, and pushes each green ta
 ## Checks
 
 ```
-python -m pytest -q -m "not slow"                     # quick lane, ~2 min: after each change (279 tests)
-python -m pytest -q                                   # full suite, ~17 min: once before a push (291 on 23 Dec: 289 pass, 2 skipped)
+python -m pytest -q -m "not slow"                     # quick lane, ~2 min: after each change (280 tests)
+python -m pytest -q                                   # full suite, ~17 min: once before a push (292 on 23 Dec: 290 pass, 2 skipped)
 FACTORY_MOCK_LLM=1 python factory.py practice --mock  # 7/7 PASS: once before a push
 ```
 

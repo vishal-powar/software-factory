@@ -1,11 +1,12 @@
-# Hand-off: 14 Dec 2026 session (post-contest-fixes)
+# Hand-off: 14 Dec 2026 session (post-contest-fixes), kept up to date since
 
 For the next person (or the next Claude session) picking up the Software Factory. Read `CLAUDE.md` first for the
-rules: `main` is frozen, work on `post-contest-fixes`, no employer name anywhere, keys only in `.env`, and run
-`python -m pytest -q` plus `FACTORY_MOCK_LLM=1 python factory.py practice --mock` before every commit.
+rules: `main` is frozen, work on `post-contest-fixes`, no employer name anywhere, keys only in `.env`, and the
+checks in `CLAUDE.md` ("Checks").
 
-State at hand-over: `post-contest-fixes` is pushed up to `6814658`. 266 tests pass (2 skipped), practice 7/7.
-Nothing is uncommitted except this file.
+**The work follows the plan in section 8 (agreed 25 Dec).** Take the next open task there, finish it with its check,
+commit, and mark it done in the plan's table. Sections 1-7 are the history that led to it; section 9 records every
+real check.
 
 ---
 
@@ -207,3 +208,112 @@ no real run has used the region edit yet.
 - Windows `TEMP` may be an 8.3 short path (e.g. `C:\Users\JOHNSM~1\...`); `Path(...).resolve()` gives the long one.
 - The contest API ignores `PORT` and reads `API_PORT` (4000); the factory now reads the port from the app's log.
 - `docker ps --format` templates must be passed as an argument list on Windows, not through the shell.
+
+---
+
+## 7. Rerun 309a (23 Dec): every request fit, the context was wrong
+
+Run `r-20261223-103026-309a` (kept), Groq free tier, stopped by hand after task 3. The plan-phase size report said
+FITS for all 5 tasks and no request was refused: the size work of 22-23 Dec held. The tasks failed on what the
+prompts held, not on their size.
+
+| Task | Result | What happened |
+| --- | --- | --- |
+| 1 backend: generate plan | stuck after 3 tries | The prompt fit by leaving out the schema outline, the tests, and on the retry even the API contract and the failure details. qwen answered "I need to inspect the database schema and the test file" and stopped; gpt-oss wrote stubs ("we don't have details"). Try 3: gpt-oss spent its reply on reasoning (0 answer tokens), its reply room grew, no model had room left, so stuck; the region edit was never tried. |
+| 2 backend: approve plan | partial | AC-8 was in task 1 and task 2, and task 2 did not depend on task 1. Its test approves a plan that was never generated (the contract says 409). Region edit: qwen asked for `schema.ts` in 50-line pieces up to line ~1,000; gpt-oss wrote the route after its SEARCH/REPLACE block, so a no-op block was applied and the route was never added (404). |
+| 3 frontend: Auto Plan tab | build error | The region edit saw part of `VoyageDetailPage.tsx` and closed JSX tags in the wrong place. The gate caught it and reverted; nothing let the model fix it within the attempt. |
+
+Root causes (generic):
+1. Wrong priorities inside the budget: the files to edit are required and sent whole, while what the model needs to
+   write correct code (data outline, tests, failure, contract) is optional and dropped first.
+2. A size dead end ends in "stuck" instead of the next way to edit (the region edit).
+3. Region edits are not checked before the gate (no-op blocks, syntax errors, unbounded NEED).
+4. Plan and tests can contradict each other (one criterion in two tasks, a missing dependency, a test against the
+   contract).
+Small: the question sent to a person showed `Key error: });` (the wrong output line).
+
+Across all runs: request size (A) is solved; context quality (B), builder mechanics (C), planning (D), tests (E)
+and recovery (F) are open or partly done. Keys from more accounts multiply volume (tokens and requests per day,
+parallel lanes), never the size of one request; no run so far hit a daily cap.
+
+---
+
+## 8. The plan (agreed 25 Dec)
+
+**Goal:** a factory that completes tasks on free models. The fixed phases and the test workflow stay the backbone;
+the builder becomes a loop of small steps (each request well under the smallest model's room, so free-tier keys
+become parallel lanes); later the next step after a result is chosen among allowed moves. A bigger model stays an
+optional lane, not the foundation.
+
+**Rules for every task below:**
+- One task = one commit (or a few small ones), on `post-contest-fixes`. Mark it done in the table with the commit.
+- Never step down: new behaviour that changes how tasks are built goes behind a setting, off by default, until it
+  beats the old one on the same real checks. Old tests keep passing.
+- No numbers tuned to one repo or one model: sizes come from the model's limits (`guards.room`), tests use made-up
+  repos at made-up limits (4K, 8K, 32K, none).
+- Checks, cheapest first (none of T/Q/F uses tokens):
+  - **T**: a new test for the change (mock model, made-up limits).
+  - **Q**: quick lane `python -m pytest -q -m "not slow"` (~2 min), after every task.
+  - **F**: full suite + `practice --mock` 7/7, at the end of each phase, before a push.
+  - **R**: one task of a saved run rebuilt with real models on a throwaway clone (P0.1), a few thousand tokens.
+  - **Run**: a full rerun of the contest final, started by a person (Push = No, `C:\work\rerun-final`).
+- Push only when the person says so.
+
+### Phase 0: measure (before changing the builder)
+
+| ID | Task | Done when | Status |
+| --- | --- | --- | --- |
+| P0.1 | `python factory.py smoke <run> <task> [--model M] [--mode M]`: rebuild one task of a saved run on a throwaway clone of its workspace (remote removed, push off), through the gate, print the result, tokens and diff. Replaces the scratch `smoke_task.py`. | T (mock model) + Q; R on 309a task 1 prints a result | open |
+| P0.2 | Baseline: 309a tasks 1-3 with today's builder through `smoke`; record result, tokens, calls in section 9. | Table filled | open |
+| P0.3 | Bigger-model rerun (person): add a key with a large request limit, `python factory.py models`, full rerun. Answers whether request size is the main issue. Record in section 9. | Run recorded | open (person) |
+
+### Phase 1: the four fixes and routing (days)
+
+| ID | Task | Done when | Status |
+| --- | --- | --- | --- |
+| P1.1 | Required context first: the task's contract part, the failure details (on a retry), the task's test lines (its `it(...)` blocks) and the data outline of the tables it touches become required; the files to edit go in whole only if they fit after that, otherwise the region edit. | T at 4K/8K/32K: the failure and tests are never left out while a file is sent whole; Q; R 309a task 1 | open |
+| P1.2 | No "stuck" on a size dead end: when every model is ruled out by size within an attempt, fall back to the region edit in the same attempt. A reply with reasoning but no answer is "thinking used the reply", not "prompt too large". | T; Q | open |
+| P1.3 | Region edit checks itself each round: a no-op block or code outside blocks, a syntax/type error in the changed files (the stack's own check, changed files only), NEED capped to the room left and files outside the task given as outlines; each goes back to the model in the next round. | T (made-up repo, scripted replies); Q; R 309a tasks 2 and 3 | open |
+| P1.4 | Plan checks without a model: one criterion in one task per part; a soft dependency when a task's criteria use an endpoint the contract gives to another task. Logged as guard lines. | T; Q | open |
+| P1.5 | The test judge gets the task's contract part; a test that contradicts it (e.g. approve without a plan where the contract says 409) is sent back. | T (mock judge reply); Q | open |
+| P1.6 | The question to a person shows the assertion or error line, not the last output line. | T; Q | open |
+| P1.7 | Most complete prompt first: among models that can take a call, the one that gets the fullest prompt goes first (builder and gateway); chain order breaks ties. Groq keeps the calls it can take whole, a bigger model gets the ones Groq could take only trimmed. | T; Q; F; then a Run | open |
+
+### Phase 2: ideas from the team's AI-SDLC kit (in the plan and test steps)
+
+| ID | Task | Done when | Status |
+| --- | --- | --- | --- |
+| P2.1 | Criteria coverage: find why the 12 Dec scorecard counted 1 of 12 criteria covered; tests carry their criterion ID (TC/AC) so coverage is counted from names. | T; Q; the final's report recount explained | open |
+| P2.2 | Definition of Ready before a task builds, one guard: its dependencies done, its contract part present (if it has an API), its tests written. A task that is not ready waits or is re-planned, with the reason logged. | T; Q | open |
+| P2.3 | Traceability in the trail: `factory-logs/traceability.md`, criterion -> tests -> task -> commit, written from the event log. | T; Q | open |
+| P2.4 | `python factory.py retro <run>`: no model; reads events and saved replies and lists what blocked the models ("asked for file X", "stub", "reply cut", no-op edits), as input for the next fixes. | T on a saved run; Q | open |
+| P2.5 | (Later, optional) Contract -> generated types for TypeScript parts, so frontend tasks call typed functions. | decided after P3 | open |
+
+### Phase 3: the tool-loop builder (1-2 weeks, behind `agents.builder.mode: loop`, default `aider`)
+
+| ID | Task | Done when | Status |
+| --- | --- | --- | --- |
+| P3.1 | Design note `docs/builder-loop.md`: the actions (outline, read lines, search, edit block, run the task's tests, done), the layout of one request (task + contract part + working note + current view + last result), its budget from `guards.room`, the working note rewritten each step, stop rules (steps, tokens, time). Agreed with the person before code. | note agreed | open |
+| P3.2 | Tools layer: pure functions on the workspace, reusing `region_edit.apply_blocks`, `repo.outline` and the gate's test runner. | T; Q | open |
+| P3.3 | Loop engine with a scripted mock model: parses actions, keeps every request within the room (4K and 8K made-up limits), updates the working note, stops cleanly. | T; Q | open |
+| P3.4 | Wire into `build_task` behind the setting; the gate, review and commit stay as they are. | practice --mock 7/7 in loop mode; F | open |
+| P3.5 | Lanes: each step goes to the model/key with room now (reuse `order_by_room`, keys, daily quota). | T; Q | open |
+| P3.6 | Real check: 309a tasks 1-3 in loop mode against the P0.2 baseline; record in section 9. | R table filled | open |
+| P3.7 | Full free-tier rerun in loop mode; make it the default only if it beats the baseline. | Run recorded, decision noted | open |
+
+### Phase 4: the next step chosen from the result
+
+| ID | Task | Done when | Status |
+| --- | --- | --- | --- |
+| P4.1 | One function `next_move(task, result)` holding today's rules after a gate result (retry, test doctor, fixer, another model, re-plan/split, wait for a dependency, skip, stuck); no behaviour change. Old handoff issues 5 (one failure skipping dependants) and 6 (hints) are handled here. | T: every current path gives the same move; Q; F | open |
+| P4.2 | A small model call chooses among the allowed moves with a short reason, rules as fallback, loop limits; behind a setting, off by default. | T (mock); Q; F; a Run compared | open |
+
+Parked, last: the contest cleanup (rename or remove contest-only files and wording).
+
+---
+
+## 9. Results of real checks (filled in as the plan goes)
+
+| Date | Check | Builder / models | Result | Tokens | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 23 Dec | Run 309a (tasks 1-3) | Aider, Groq free | 0 done, 1 partial, 1 stuck, 1 build error | 144K | section 7 |

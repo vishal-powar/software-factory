@@ -2,6 +2,11 @@
 
 Read this first. It is the hand-over from the contest (12 Dec 2026) so a new session can carry on.
 
+**Current work: the plan in `handoff.md` section 8 (agreed 25 Dec).** Take the next open task, finish it with its
+check, commit, and mark it done in the plan's table; record every real-model check in `handoff.md` section 9.
+Plan rules: one task = one commit; new build behaviour behind a setting (off by default) until it beats the old one
+on the same real checks; sizes from the model's limits, never tuned to one repo; push only when the team says so.
+
 ## What this repo is
 
 A Python "software factory": it takes a problem statement (and optionally an existing repo), plans, writes tests
@@ -121,6 +126,16 @@ Added on 22 Dec (handoff.md issues 1-4 and next steps):
   `builder.plan_prompt` fills each model's request by priority (required part first: task, criteria, notes, files
   to edit); when the files to edit fit no model whole, `agents/region_edit.py` edits them by the line ranges the
   model picks from a skeleton. Tests at made-up limits: `tests/test_budget.py`.
+
+23-25 Dec:
+- Plan phase logs each task's size (FITS / REGION / NO FIT); quick test lane (`-m "not slow"`).
+- Rerun 309a (23 Dec, Groq free): every request fit, tasks failed on what the prompts left out (schema, tests,
+  failure), a size dead end ended in "stuck", region edits were unchecked, plan/test contradictions
+  (`handoff.md` section 7). Keys from more accounts add volume, never a bigger request.
+- The plan (`handoff.md` section 8): phase 0 measure (`factory.py smoke`, baseline, a bigger-model rerun), phase 1
+  the four fixes and "most complete prompt first" routing, phase 2 ideas from the team's AI-SDLC kit (criterion IDs
+  in tests, Definition of Ready, traceability, `factory.py retro`), phase 3 a tool-loop builder of small requests
+  (behind `agents.builder.mode: loop`), phase 4 the next step chosen among allowed moves.
 
 ## Useful facts
 

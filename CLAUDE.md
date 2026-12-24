@@ -23,7 +23,9 @@ first, builds with Aider, checks every task with gates, and pushes each green ta
   baseline tests, fair gate (only changed lines linted, tests failing before are ignored), test doctor, guards
   (`core/guards.py`), change requests (`core/changes.py`), trail files (`core/trail.py`: FACTORY.md, factory-logs/).
 - Control screen: `python -m uvicorn control.api:app --port 8080`. CLI: `python factory.py --help`
-  (doctor, models, quota, practice --mock, change, ...).
+  (doctor, models, quota, practice --mock, change, sizecheck, smoke, ...). `python factory.py smoke <run> <task>`
+  rebuilds one task of a saved run with real models through the gate (push off; the run's workspace is borrowed on
+  a side branch and restored; its events go to a copy of the run folder).
 
 ## Branch rules (important)
 

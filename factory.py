@@ -364,16 +364,24 @@ def main(argv: list[str] | None = None) -> int:
     sz = sub.add_parser("sizecheck", help="would each planned task's smallest builder prompt fit a model? "
                                           "(no tokens; run it before a real run on a big repo)")
     sz.add_argument("run_id")
+    sm = sub.add_parser("smoke", help="rebuild one task of a saved run with real models, through the gate "
+                                      "(a few thousand tokens; push off; the run's workspace is restored)")
+    sm.add_argument("run_id")
+    sm.add_argument("task", type=int)
+    sm.add_argument("--attempts", type=int, default=1)
+    sm.add_argument("--model", help="put this provider:model first in the builder's chain")
     q = sub.add_parser("quota", help="free-tier tokens left per model (reads local logs, no tokens)")
     q.add_argument("--live", action="store_true", help="also ask Groq (one 1-token call per model)")
     args = p.parse_args(argv)
     if getattr(args, "mock", False):
         os.environ["FACTORY_MOCK_LLM"] = "1"
-    if args.cmd in ("run", "resume", "change", "practice"):
+    if args.cmd in ("run", "resume", "change", "practice", "smoke"):
         os.environ.setdefault("FACTORY_CONSOLE", "1")      # one line per step in the terminal
     return {"run": cmd_run, "resume": cmd_resume, "metrics": cmd_metrics, "doctor": cmd_doctor,
             "models": cmd_models, "quota": cmd_quota, "change": cmd_change, "status": cmd_status,
-            "practice": cmd_practice, "sizecheck": cmd_sizecheck}[args.cmd](args)
+            "practice": cmd_practice, "sizecheck": cmd_sizecheck,
+            "smoke": lambda a: __import__("core.smoke", fromlist=["run"]).run(a.run_id, a.task, a.attempts, a.model)
+            }[args.cmd](args)
 
 
 if __name__ == "__main__":

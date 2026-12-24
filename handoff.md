@@ -263,7 +263,7 @@ optional lane, not the foundation.
 
 | ID | Task | Done when | Status |
 | --- | --- | --- | --- |
-| P0.1 | `python factory.py smoke <run> <task> [--model M] [--mode M]`: rebuild one task of a saved run on a throwaway clone of its workspace (remote removed, push off), through the gate, print the result, tokens and diff. Replaces the scratch `smoke_task.py`. | T (mock model) + Q; R on 309a task 1 prints a result | open |
+| P0.1 | `python factory.py smoke <run> <task> [--model M] [--mode M]`: rebuild one task of a saved run on a throwaway clone of its workspace (remote removed, push off), through the gate, print the result, tokens and diff. Replaces the scratch `smoke_task.py`. | T (mock model) + Q; R on 309a task 1 prints a result | done (`core/smoke.py`) |
 | P0.2 | Baseline: 309a tasks 1-3 with today's builder through `smoke`; record result, tokens, calls in section 9. | Table filled | open |
 | P0.3 | Bigger-model rerun (person): add a key with a large request limit, `python factory.py models`, full rerun. Answers whether request size is the main issue. Record in section 9. | Run recorded | open (person) |
 
@@ -317,3 +317,4 @@ Parked, last: the contest cleanup (rename or remove contest-only files and wordi
 | Date | Check | Builder / models | Result | Tokens | Notes |
 | --- | --- | --- | --- | --- | --- |
 | 23 Dec | Run 309a (tasks 1-3) | Aider, Groq free | 0 done, 1 partial, 1 stuck, 1 build error | 144K | section 7 |
+| 26 Dec | `smoke 309a 1` (P0.1 check), 1 attempt | Aider, Groq free (qwen) | stuck: lint/build failed, 32/34 tests | 7.8K | schema, tests, playbook left out of the prompt again; same cause as section 7 |

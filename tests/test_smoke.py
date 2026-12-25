@@ -29,6 +29,8 @@ def _saved_run(run_id="r-1"):
     rd.mkdir(parents=True)
     s = st.RunState(run_id=run_id, status="stopped", phases_done=["plan"],
                     extra={"workspace": str(ws), "parts": {"backend": "node"},
+                           "known_failing": {"backend": ["test_one.txt::a", "other::b"]},
+                           "known_failing_task": {"backend:test_one.txt::a": 1, "backend:other::b": 2},
                            "deadline": {"epoch": 1.0, "sig": json.dumps({"deadline": None, "minutes": None,
                                                                           "time_budget": None}, sort_keys=True)}})
     s.tasks = [st.Task(id=1, title="Add the thing", part="backend", status="stuck", stuck_reason="x")]
@@ -45,7 +47,8 @@ def test_smoke_builds_from_the_tests_commit_and_restores_the_run(monkeypatch):
 
     def fake_build(sup, ws_, task, stack, guard, retry_tests=None, attempts=None):
         seen.update(files=(ws_ / "test_one.txt").exists(), retry=retry_tests, attempts=attempts,
-                    push=sup.push_enabled(), status=task.status, time=guard.time_left() > 600)
+                    push=sup.push_enabled(), status=task.status, time=guard.time_left() > 600,
+                    ignored=sup.state.extra["known_failing"]["backend"])
         (ws_ / "app.txt").write_text("new\n")
         _git(ws_, "commit", "-q", "-am", "task 1")
         (ws_ / "stray.txt").write_text("left by the build\n")
@@ -54,7 +57,7 @@ def test_smoke_builds_from_the_tests_commit_and_restores_the_run(monkeypatch):
     lines = []
     assert smoke.run("r-1", 1, out=lines.append) == 0
     assert seen == {"files": True, "retry": ["test_one.txt"], "attempts": 1, "push": False, "status": "waiting",
-                    "time": True}
+                    "time": True, "ignored": ["other::b"]}       # the task's own tests count again
     assert any("result: done" in x for x in lines) and any("app.txt" in x for x in lines)
     # the saved run is as it was: its branch, its files, its log
     assert _git(ws, "rev-parse", "--abbrev-ref", "HEAD") == "factory/r-1"

@@ -87,6 +87,7 @@ def run(run_id: str, task_id: int, attempts: int = 1, model: str | None = None, 
         t = next(x for x in sup.state.tasks if x.id == task_id)
         t.status, t.attempts, t.stuck_reason, t.sha = "waiting", 0, None, None
         sup.state.run_id, sup.state.green_sha = new.name, sha
+        build_loop.unmark_known_failing(sup, t.part, task_id)      # or the gate ignores the tests this task must pass
         sup.save()
         if database.compose_file(ws):
             database.prepare(ws, list((s.extra.get("part_dirs") or {}).values()), sup.log.emit)

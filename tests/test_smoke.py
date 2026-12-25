@@ -1,10 +1,12 @@
 """`factory.py smoke`: one task of a saved run rebuilt on a side branch of its workspace; the run is left as it was."""
 import json
+import os
 import subprocess
+import sys
 
 from core import build_loop, smoke
 from core import state as st
-from core.settings import path_setting
+from core.settings import ROOT, path_setting
 
 
 def _git(ws, *a):
@@ -70,3 +72,10 @@ def test_smoke_refuses_a_dirty_workspace(monkeypatch):
     lines = []
     assert smoke.run("r-1", 1, out=lines.append) == 1 and "uncommitted" in lines[0]
     assert (ws / "app.txt").read_text() == "someone's edit\n"
+
+
+def test_the_cli_prints_text_the_output_cannot_encode():
+    """Redirected output is cp1252 on Windows: a thin space in a failing test's output crashed smoke's report."""
+    p = subprocess.run([sys.executable, "factory.py", "smoke", "r-\u2009", "1"], cwd=ROOT, capture_output=True,
+                       env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+    assert p.returncode == 1 and b"no task 1" in p.stdout, p.stderr.decode(errors="replace")

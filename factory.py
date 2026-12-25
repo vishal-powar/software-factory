@@ -385,4 +385,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")   # redirected on Windows it is cp1252: "?" instead of a crash
     sys.exit(main())

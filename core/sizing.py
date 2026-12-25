@@ -8,6 +8,8 @@ the builder's 2,000-token reply; the 9baa run's prompts were too big for every G
 """
 from __future__ import annotations
 
+import re
+
 from core import state as st
 
 
@@ -82,6 +84,66 @@ def verify_deps(tasks: list[st.Task], exists, has_contract: bool) -> list[str]:
                 + ([f"{', '.join(map(str, dropped))} dropped (no shared files)"] if dropped else [])
             notes.append(f"task {t.id}: needs {', '.join(map(str, hard)) or 'nothing'}; " + "; ".join(bits))
         t.depends_on, t.soft_depends_on = sorted(hard), sorted(set(t.soft_depends_on) | set(soft))
+    return notes
+
+
+def one_task_each(tasks: list[st.Task], c: dict) -> list[str]:
+    """A criterion stays in one task of each part; returns one note per change (rerun 309a: "approve" was also a
+    criterion of the generate task, whose tests then asked for an endpoint of the next one). The task that builds the
+    endpoint of its API behaviour (contract `c`) keeps it, else the last one: only then is all of it built. A task is
+    never left without a criterion, or it would get no tests."""
+    from core import contract
+    notes = []
+    live = [t for t in tasks if t.status != "dropped"]
+    for part in dict.fromkeys(t.part for t in live):
+        mine = [t for t in live if t.part == part]
+        for ac in dict.fromkeys(a for t in mine for a in t.criteria):
+            have = [t for t in mine if ac in t.criteria]
+            if len(have) < 2:
+                continue
+            by = contract.builders(c, str((c.get("api_criteria") or {}).get(ac, "")))
+            keep = ([t for t in have if t.id in by] or have)[-1]
+            for t in have:
+                if t is keep:
+                    continue
+                if len(t.criteria) == 1:
+                    notes.append(f"{ac} stays in task {t.id} as well as in task {keep.id}: it is its only criterion")
+                    continue
+                t.criteria = [a for a in t.criteria if a != ac]
+                notes.append(f"{ac} taken out of task {t.id}: task {keep.id} "
+                             + ("builds its endpoint" if keep.id in by else "is the last one that works on it"))
+    return notes
+
+
+def soft_deps(tasks: list[st.Task], c: dict, text: dict[str, str]) -> list[str]:
+    """A soft dependency on the task whose endpoint this one needs, by the contract `c`: its criteria (`text`: id ->
+    text) or title name the endpoint, or its own endpoint answers 409 without what that endpoint makes ("409 no plan to
+    approve", POST .../auto-plan: rerun 309a, nobody told the approve task). The task's prompts then hold that endpoint.
+    Soft, so a match by words that is wrong costs a few lines of prompt and never blocks a task."""
+    from core import contract
+    from core.test_review import state_errors
+    ac, notes = c.get("api_criteria") or {}, []
+    live = [t for t in tasks if t.status != "dropped"]
+    for t in live:
+        api = " ".join(str(ac.get(k, "")) for k in t.criteria)
+        # a route in the API text counts whole (builders): the words of /reminder/send also name /reminder
+        said = " ".join([t.title, re.sub(r"/\S+", " ", api)] + [str(text.get(k, "")) for k in t.criteria])
+        own = {"endpoints": [e for e in c.get("endpoints") or [] if contract.task_of(e) == t.id]}
+        states = [error for _, error in state_errors(own)]
+        by = contract.builders(c, api)
+        why: dict[int, str] = {}
+        for e in c.get("endpoints") or []:
+            d, call = contract.task_of(e), f"{e.get('method')} {e.get('path')}"
+            if d == t.id or d not in {x.id for x in live} or d in why or d in [*t.depends_on, *t.soft_depends_on]:
+                continue
+            if d in by or contract.named_in(e.get("path", ""), said):
+                why[d] = f"uses {call}"
+            elif str(e.get("method", "")).upper() != "GET":
+                makes = {w for w in contract.last_part(e.get("path", "")).split() if len(w) > 2}
+                if error := next((x for x in states if makes & set(contract.words(x).split())), None):
+                    why[d] = f"\"{error}\": {call} may make it"
+        t.soft_depends_on = sorted({*t.soft_depends_on, *why})
+        notes += [f"task {t.id}: soft on task {d} ({w})" for d, w in why.items()]
     return notes
 
 

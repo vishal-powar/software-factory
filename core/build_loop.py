@@ -559,10 +559,10 @@ def build_all(sup) -> None:
             continue
         by_id = {t.id: t for t in sup.state.tasks}
         soft_failed = [d for d in task.soft_depends_on if d in by_id and by_id[d].status in ("stuck", "dropped")]
-        if soft_failed:                      # a screen on an endpoint that failed: built against the API contract
+        if soft_failed:                      # an endpoint it uses failed: built against the API contract
             sup.log.emit("notice", phase="build", task=task.id,
-                         what=f"task(s) {', '.join(map(str, soft_failed))} of the other part did not finish; this task "
-                              "is built and tested against the API contract (its tests mock the API)")
+                         what=f"task(s) {', '.join(map(str, soft_failed))} did not finish; this task is built against the "
+                              "API contract, and its tests can only use their endpoints through a mock")
         if task.part not in parts:
             task.status, task.stuck_reason = "stuck", f"no template for the {task.part} yet"
             sup.log.emit("stuck", phase="build", task=task.id, reason=task.stuck_reason)

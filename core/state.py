@@ -27,8 +27,8 @@ class Task(BaseModel):
     sha: str | None = None                               # commit that delivered the task
     changes: list[int] = Field(default_factory=list)     # change requests that added or edited this task
     depends_on: list[int] = Field(default_factory=list)    # tasks whose code this one needs (checked: sizing.py)
-    soft_depends_on: list[int] = Field(default_factory=list)  # other parts it talks to through the API contract:
-                                                         # built even when they fail (sizing.verify_deps)
+    soft_depends_on: list[int] = Field(default_factory=list)  # tasks whose endpoints it uses, by the API contract:
+                                                         # built even when they fail (core/sizing.py)
     update_tests: list[str] = Field(default_factory=list)  # existing test files this task may change
                                                          # (a change request replaced the behaviour they check)
 

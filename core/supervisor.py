@@ -617,9 +617,14 @@ class Supervisor:
         guards.route_criteria(self)
         from core import contract
         contract.make(self)                      # existing repo: the new endpoints' API, decided once (core/contract.py)
+        api = contract.load(self.rd)
+        for note in sizing.one_task_each(self.state.tasks, api):
+            self.log.emit("guard", phase="plan", guard="one criterion, one task", what=note)
         # the planner's links, kept only when real; a screen on an endpoint is built against the contract
         for note in sizing.verify_deps(self.state.tasks, self._exists_before,
                                        has_contract=bool(contract.routes(self.rd))):
+            self.log.emit("guard", phase="plan", guard="dependencies", what=note)
+        for note in sizing.soft_deps(self.state.tasks, api, {c["id"]: c["text"] for c in reqs.get("criteria", [])}):
             self.log.emit("guard", phase="plan", guard="dependencies", what=note)
         self.save()
         from core import design

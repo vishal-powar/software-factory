@@ -94,6 +94,33 @@ def text_for(rd: Path, task=None) -> str:
     return "API CONTRACT (decided for this feature: use exactly these paths, fields and statuses):\n" + to_md(c)
 
 
+def words(text: str) -> str:
+    return " " + re.sub(r"[^a-z0-9]+", " ", str(text).lower()) + " "
+
+
+def last_part(path: str) -> str:
+    """The path's last fixed part, as words: /voyages/:id/auto-plan -> " auto plan " ("" when there is none)."""
+    last = next((s for s in reversed(str(path).split("/")) if s and not s.startswith((":", "{"))), "")
+    return words(last) if last else ""
+
+
+def named_in(path: str, text: str) -> bool:
+    return bool(last_part(path)) and last_part(path) in words(text)
+
+
+def builders(c: dict, api_text: str) -> set[int]:
+    """Tasks that build an endpoint this text names as METHOD /path (the exact route: one path may start another)."""
+    from core.test_context import _matches, _norm
+    calls = [(m, _norm(p.rstrip(".:"))) for m, p in re.findall(r"\b(GET|POST|PUT|PATCH|DELETE)\s+(/[^\s,;)]*)", api_text or "")]
+    return {n for e in c.get("endpoints") or [] if (n := task_of(e)) and any(
+        m == str(e.get("method", "")).upper() and _matches(str(e.get("path", "")), p) for m, p in calls)}
+
+
+def task_of(endpoint: dict) -> int | None:
+    n = str(endpoint.get("task", ""))
+    return int(n) if n.isdigit() else None
+
+
 def for_task(c: dict, task) -> dict:
     """The part of the contract one task needs: endpoints it builds, endpoints the tasks it depends on build, and
     endpoints its title or criteria name; the API behaviour of its own criteria. A frontend task got the whole
@@ -101,13 +128,8 @@ def for_task(c: dict, task) -> dict:
     nothing matches."""
     ids = {task.id, *(getattr(task, "depends_on", None) or []), *(getattr(task, "soft_depends_on", None) or [])}
     ac = c.get("api_criteria") or {}
-    words = lambda t: " " + re.sub(r"[^a-z0-9]+", " ", t.lower()) + " "
-    text = words(" ".join([task.title] + [str(ac.get(k, "")) for k in task.criteria]))
-
-    def named(path: str) -> bool:     # the path's last fixed part, as words: /voyages/:id/auto-plan -> "auto plan"
-        last = next((s for s in reversed(str(path).split("/")) if s and not s.startswith((":", "{"))), "")
-        return bool(last) and words(last) in text
-    eps = [e for e in c.get("endpoints") or [] if e.get("task") in ids or named(e.get("path", ""))]
+    text = " ".join([task.title] + [str(ac.get(k, "")) for k in task.criteria])
+    eps = [e for e in c.get("endpoints") or [] if task_of(e) in ids or named_in(e.get("path", ""), text)]
     if not eps:
         return c
     return {"endpoints": eps, "api_criteria": {k: v for k, v in ac.items() if k in task.criteria}}

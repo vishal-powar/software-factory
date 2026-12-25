@@ -275,7 +275,7 @@ optional lane, not the foundation.
 | P1.1 | Required context first: the task's contract part, the failure details (on a retry), the task's test lines (its `it(...)` blocks) and the data outline of the tables it touches become required, and the signatures of the project files the task's files import (agreed for frontend tasks; extended to backend after a check, section 9); the files to edit go in whole only if they fit after that, otherwise the region edit. | T at 4K/8K/32K: the failure and tests are never left out while a file is sent whole; Q; R 309a task 1 | built behind `agents.builder.context_first`, **off**: 0 of 3, as the old builder; compare again after P1.3 |
 | P1.2 | No "stuck" on a size dead end: when every model is ruled out by size within an attempt, fall back to the region edit in the same attempt. A reply with reasoning but no answer is "thinking used the reply", not "prompt too large". | T; Q | done, on by default: a size limit met in an attempt leads to the region edit; Groq's output limit is its own kind (section 9) |
 | P1.3 | Region edit checks itself each round: a no-op block or code outside blocks, a syntax/type error in the changed files (the stack's own check, changed files only), NEED capped to the room left and files outside the task given as outlines; each goes back to the model in the next round. Also continues a cut reply. | T (made-up repo, scripted replies); Q; R 309a tasks 2 and 3 | built behind `agents.builder.region_checks`, **off**: 0 of 3 done, but tasks 2 and 3 now compile (section 9) |
-| P1.4 | Plan checks without a model: one criterion in one task per part; a soft dependency when a task's criteria use an endpoint the contract gives to another task. Logged as guard lines. | T; Q | open |
+| P1.4 | Plan checks without a model: one criterion in one task per part; a soft dependency when a task's criteria use an endpoint the contract gives to another task. Logged as guard lines. | T; Q | done, on by default (`core/sizing.py: one_task_each, soft_deps`): both 309a contradictions are found in its saved plan (section 9) |
 | P1.5 | The test judge gets the task's contract part; a test that contradicts it (e.g. approve without a plan where the contract says 409) is sent back. | T (mock judge reply); Q | done, on with `quality.test_review: ai`: a 409 the test runs into is found 4 of 4 times, no false alarm in 10 (section 9) |
 | P1.6 | The question to a person shows the assertion or error line, not the last output line. | T; Q | open |
 | P1.7 | Most complete prompt first: among models that can take a call, the one that gets the fullest prompt goes first (builder and gateway); chain order breaks ties. Groq keeps the calls it can take whole, a bigger model gets the ones Groq could take only trimmed. | T; Q; F; then a Run | open |
@@ -404,6 +404,18 @@ tries), task 2 1.6x, task 3 2x.
    failing, and the region edit's only block changed nothing (P1.3's checks, off here, are for that). Groq refused qwen
    on its output limit twice in this run, and no size limit was learned from it.
 4. Not checked: these fixes together with `context_first` and `region_checks` on.
+
+**What the P1.4 checks showed (25 Dec, on the four saved plans that have an API contract; no model, no build):**
+1. 309a: AC-8 (approve) goes out of the generate task, because the contract gives its endpoint to task 2; AC-2 and AC-5
+   stay only in the later of two screen tasks (task 3 had 5 criteria, over the planner's 3; now 3). ebdf: one double
+   criterion. The other two plans had none.
+2. The rule in the plan's words (a criterion uses another task's endpoint) did not find 309a's missing link: AC-8 names
+   only its own endpoint. So a 409 of the task's own endpoint counts too: "no plan to approve" links it to
+   `POST .../auto-plan`. The approve task's prompts now hold that endpoint. In e06b and ebdf five screen tasks got the
+   link to the endpoint their button calls.
+3. A task never loses its only criterion (it would get no tests): the double stays, with a guard line.
+4. Not found: a state error the contract writes as 400 or 404 (48ae: "400 Plan not found or not generated"). When the
+   earlier task fails, the later one is still built; its test can then fail for that reason alone (a notice says so).
 
 Proposed, not agreed yet:
 - A major review finding about a missing criterion also blocks on the last attempt (P1.3 checks, 1).

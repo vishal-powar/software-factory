@@ -378,6 +378,7 @@ def route_criteria(sup, log=None) -> list[str]:
 # The test writer used jest-dom matchers (toBeChecked) in a Vitest project without @testing-library/jest-dom:
 # "Invalid Chai property: toBeChecked" -> 3 tries wasted on code that was right. Rewritten mechanically, 0 tokens.
 _E = r"expect\(((?:[^()]|\([^()]*\))+)\)"
+_RX = r"(/(?:\\.|[^/\\\s])(?:\\.|[^/\\\n])*/[a-z]*)"      # a JS regex literal (no space after the slash: a division)
 _MATCHERS = [
     (_E + r"\.not\.toBeInTheDocument\(\)", r"expect(\1).toBeNull()"),
     (_E + r"\.toBeInTheDocument\(\)", r"expect(\1).toBeTruthy()"),
@@ -388,6 +389,8 @@ _MATCHERS = [
     (_E + r"\.toBeEnabled\(\)", r"expect((\1).disabled).toBe(false)"),
     (_E + r"\.not\.toBeVisible\(\)", r"expect(\1).toBeFalsy()"),
     (_E + r"\.toBeVisible\(\)", r"expect(\1).toBeTruthy()"),
+    (_E + r"\.toHaveTextContent\(" + _RX + r"\)", r"expect((\1).textContent).toMatch(\2)"),
+    (r"\.toContain\(" + _RX + r"\)", r".toMatch(\1)"),          # no text contains a pattern: it could never pass
     (_E + r"\.toHaveTextContent\(([^()]*)\)", r"expect((\1).textContent).toContain(\2)"),
     (_E + r"\.toHaveValue\(([^()]*)\)", r"expect(String((\1).value)).toBe(String(\2))"),
     (_E + r"\.toHaveAttribute\(([^(),]*)\)", r"expect((\1).hasAttribute(\2)).toBe(true)"),

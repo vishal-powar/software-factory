@@ -3,6 +3,8 @@ end-of-run pass."""
 import json
 from types import SimpleNamespace
 
+import pytest
+
 
 class _Log:
     def __init__(self):
@@ -48,9 +50,66 @@ def test_judge_verdicts_are_normalised(monkeypatch, tmp_path):
         {"file": "t.test.ts", "test": "a", "criterion": "AC-1", "verdict": "WRONG_CALL", "evidence": "no such route"},
         {"file": "t.test.ts", "test": "b", "verdict": "looks odd"}, "junk"]})
     sup = _sup(tmp_path)
-    out = test_review.judge(sup, SimpleNamespace(id=1, files=[]), [{"id": "AC-1", "text": "x"}], {"t.test.ts": "it()"})
+    out = test_review.judge(sup, SimpleNamespace(id=1, files=[], title="t", criteria=[]), [{"id": "AC-1", "text": "x"}], {"t.test.ts": "it()"})
     assert [v["verdict"] for v in out] == ["wrong_call", "unclear"]
     assert seen["contract"] == "(none)" and "t.test.ts" in seen["tests"]
+
+
+def _contract_review(monkeypatch, tmp_path, checks=(), part="backend", errors="400 bad note; 409 no draft; 404 not found"):
+    """(verdicts, {agent: what it was given}) of the review of one test against a made-up contract."""
+    from core import build_loop, test_context, test_review
+    import agents.base as base
+    seen = {}
+
+    def agent(name, v, **k):
+        seen[name] = v
+        return {"checks": list(checks)} if name == "test_state" else {"tests": []}
+    monkeypatch.setattr(base, "run_agent", agent)
+    monkeypatch.setattr(test_context, "route_index", lambda *a, **k: "GET /invoices")
+    monkeypatch.setattr(build_loop, "_test_helpers", lambda *a, **k: "")
+    sup = _sup(tmp_path)
+    (sup.rd / "docs" / "contract.json").write_text(json.dumps({"endpoints": [
+        {"task": 1, "method": "POST", "path": "/invoices/:id/send", "response": "200", "errors": errors},
+        {"task": 7, "method": "GET", "path": "/ports", "errors": "409 port closed"},
+        {"task": 8, "method": "POST", "path": "/drafts", "request": "{note:string}"}]}))
+    (tmp_path / "t.test.ts").write_text('it("sends the draft", () => {})')
+    task = SimpleNamespace(id=1, files=[], title="send an invoice", criteria=["AC-1"], part=part)
+    return test_review.review(sup, task, [{"id": "AC-1", "text": "x"}], tmp_path, ["t.test.ts"]), seen
+
+
+def test_the_judge_gets_the_tasks_contract_part_and_the_planned_routes(monkeypatch, tmp_path):
+    # rerun 309a: planned routes were not among the app's, so every verdict was "route not defined", overruled to ok
+    _, seen = _contract_review(monkeypatch, tmp_path)
+    assert "409 no draft" in seen["test_review"]["contract"] and "/ports" not in seen["test_review"]["contract"]
+    assert "GET /invoices" in seen["test_review"]["app"] and "POST /invoices/:id/send" in seen["test_review"]["app"]
+    assert seen["test_state"]["errors"] == "- POST /invoices/:id/send: 409 no draft"
+
+
+CHECK = {"test": "sends the draft", "call": "POST /invoices/:id/send", "error": "409 no draft", "kind": "missing",
+         "needs": "a draft", "line": None, "expects": 200}
+
+
+@pytest.mark.parametrize("change,wrong", [
+    ({}, True), ({"expects": "201"}, True),
+    ({"expects": 409}, False),                              # it checks the error itself
+    ({"line": "await api.post('/drafts')"}, False),         # the test makes the draft
+    ({"kind": "already"}, False), ({"expects": None}, False)])
+def test_a_success_expected_where_the_contract_says_409_is_wrong(monkeypatch, tmp_path, change, wrong):
+    from core import test_review
+    found, _ = _contract_review(monkeypatch, tmp_path, [{**CHECK, **change}])
+    assert [v["verdict"] for v in found] == (["contradicts"] if wrong else [])
+    if wrong:
+        fb = test_review.feedback(found)
+        assert test_review.INSTRUCT["contradicts"] in fb and "409 no draft" in fb and "a draft" in fb
+        # the call that makes the draft is another task's: not named, the writer invented a route (25 Dec)
+        assert "POST /drafts {note:string}" in fb and "GET /ports" not in fb and "/invoices/:id/send {" not in fb
+        assert "contradicts" in test_review.WRONG           # still so after the rewrite: not a fair baseline
+
+
+def test_no_state_error_or_a_ui_task_costs_no_call(monkeypatch, tmp_path):
+    (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir()
+    assert "test_state" not in _contract_review(monkeypatch, tmp_path / "a", errors="404 not found")[1]
+    assert "test_state" not in _contract_review(monkeypatch, tmp_path / "b", part="frontend")[1]
 
 
 def test_judge_feedback_is_grouped_with_fixed_instructions():

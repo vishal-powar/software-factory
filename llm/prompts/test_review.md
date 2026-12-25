@@ -6,7 +6,7 @@ Judge the INTENT, never the wording: a test may phrase, name or structure things
 exactly one verdict from this list:
 - ok: it checks what its criterion asks, through calls the app supports.
 - wrong_call: it calls a route, method or path the app does not have (see the routes and the test helper below; a
-  route the task is about to ADD, as named in the API contract or the criterion, is fine).
+  route planned by the API contract or named in the criterion is fine, though no code defines it today).
 - wrong_shape: it sends or expects fields, statuses or paths that disagree with the API contract below.
 - not_in_criterion: it asserts something the criterion does not ask for (an invented rule, field or limit).
 - over_specified: it demands exact text, order or numbers the criterion does not give, where checking the

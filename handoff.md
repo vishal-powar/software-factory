@@ -276,7 +276,7 @@ optional lane, not the foundation.
 | P1.2 | No "stuck" on a size dead end: when every model is ruled out by size within an attempt, fall back to the region edit in the same attempt. A reply with reasoning but no answer is "thinking used the reply", not "prompt too large". | T; Q | open |
 | P1.3 | Region edit checks itself each round: a no-op block or code outside blocks, a syntax/type error in the changed files (the stack's own check, changed files only), NEED capped to the room left and files outside the task given as outlines; each goes back to the model in the next round. Also continues a cut reply. | T (made-up repo, scripted replies); Q; R 309a tasks 2 and 3 | built behind `agents.builder.region_checks`, **off**: 0 of 3 done, but tasks 2 and 3 now compile (section 9) |
 | P1.4 | Plan checks without a model: one criterion in one task per part; a soft dependency when a task's criteria use an endpoint the contract gives to another task. Logged as guard lines. | T; Q | open |
-| P1.5 | The test judge gets the task's contract part; a test that contradicts it (e.g. approve without a plan where the contract says 409) is sent back. | T (mock judge reply); Q | open |
+| P1.5 | The test judge gets the task's contract part; a test that contradicts it (e.g. approve without a plan where the contract says 409) is sent back. | T (mock judge reply); Q | done, on with `quality.test_review: ai`: a 409 the test runs into is found 4 of 4 times, no false alarm in 10 (section 9) |
 | P1.6 | The question to a person shows the assertion or error line, not the last output line. | T; Q | open |
 | P1.7 | Most complete prompt first: among models that can take a call, the one that gets the fullest prompt goes first (builder and gateway); chain order breaks ties. Groq keeps the calls it can take whole, a bigger model gets the ones Groq could take only trimmed. | T; Q; F; then a Run | open |
 
@@ -374,6 +374,22 @@ tries), task 2 1.6x, task 3 2x.
 5. Groq's output limit is still read as a limit on the whole request: that model and key is then left out (P1.2).
 6. `smoke` ignored the rebuilt task's own failing test when the saved run listed it as known failing (task 2). Fixed;
    no earlier row changes, because those attempts failed for other reasons too.
+
+**What the P1.5 checks showed (real judge, gpt-oss-20b, on 309a's own tests; no build):**
+1. The judge had the contract already. It could not use it: the planned routes were not among the app's routes, so its
+   one verdict per test was "route not defined", which code overruled to "ok". It now gets the planned routes.
+2. Asked for a verdict, it saw task 2's contradiction (approve without a plan, 200 expected, contract 409) in 1 of 3
+   tries; asked for the status the contract gives, 0 of 5: the test's title told it that a plan existed. Asked to copy
+   the line that creates what the call needs, 10 of 10 (6 while trying the question, 4 with the final code). That is
+   the new `test_state` call: only for backend tasks whose contract part has a 409, ~1.4K tokens.
+3. The rewrite needs the contract's other calls: without them the test writer invented a route in 2 of 2 tries, with
+   them it used the planned one in 3 of 3. Still weak: 2 of these 3 expect 400 where the contract says 409 in a second
+   test, and they guess ids of the test data. A check for a wrong error status would also reject fair tests (a 403 or
+   404 needs no plan), so there is none.
+4. Task 3's test that could never pass was the factory's own doing: `toHaveTextContent(/x/)` was rewritten to
+   `toContain(/x/)`. It is `toMatch` now. Its voyage without most fields is still the test writer's.
+5. Not checked: a whole task from writing its tests to the build. `smoke` reuses the saved tests, so 309a's saved bad
+   tests stay as they are there.
 
 Proposed, not agreed yet:
 - A major review finding about a missing criterion also blocks on the last attempt (P1.3 checks, 1).

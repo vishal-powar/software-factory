@@ -265,3 +265,13 @@ def test_angular_with_vitest_gets_per_test_results(tmp_path):
     (karma / "package.json").write_text(json.dumps({"dependencies": {"@angular/core": "^17"},
                                                     "devDependencies": {"karma": "^6", "jasmine-core": "^5"}}))
     assert _node(karma)["results"] == "exit" and "ChromeHeadless" in _node(karma)["test"]
+
+
+def test_a_text_pattern_is_matched_not_contained():
+    # rerun 309a task 3: our own rewrite made toContain(/\\d/), which no text can pass
+    from core.guards import plain_matchers
+    src = ("expect(box).toHaveTextContent(/net (rev|cost)\\/day/i);\nexpect(box.textContent).toContain(/\\d/);\n"
+           "expect(box).toHaveTextContent('a/b');\nexpect(list).toContain(a / b / c);\n")
+    out, _ = plain_matchers(src, ["vitest"])
+    assert out == ("expect((box).textContent).toMatch(/net (rev|cost)\\/day/i);\nexpect(box.textContent).toMatch(/\\d/);\n"
+                   "expect((box).textContent).toContain('a/b');\nexpect(list).toContain(a / b / c);\n")

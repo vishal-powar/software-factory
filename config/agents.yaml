@@ -96,3 +96,10 @@ test_review:                # the Test Judge: a verdict per new test before the 
   temperature: 0.0
   output_schema: test_review.json
   max_retries: 1
+
+test_state:                 # does a new API test meet a state error (409) of the contract? (core/test_review.py)
+  prompt: test_state.md
+  model_chain: review
+  temperature: 0.0
+  output_schema: test_state.json
+  max_retries: 1

@@ -629,6 +629,7 @@ def migration_rule(pdir: Path) -> str:
 # saw: 6 tests failed on every try. Now it may READ (not edit) the files that show the project's patterns.
 _PY_IMPORT = re.compile(r"^\s*(?:from\s+([\w.]+)\s+import\s+([\w, ]+)|import\s+([\w.]+))", re.M)
 _JS_IMPORT = re.compile(r"""(?:require\(\s*|from\s+)['"](\.{1,2}/[^'"]+)['"]""")
+_JS_ALIAS = re.compile(r"""from\s+['"]([@~]/)([^'"]+)['"]""")
 
 
 def _py_module_file(pdir: Path, mod: str) -> str | None:
@@ -657,19 +658,120 @@ def _imports_of(pdir: Path, rel: str) -> list[str]:
             elif m.group(3) and (f := _py_module_file(pdir, m.group(3))):
                 out.append(f)
     elif re.search(r"\.[cm]?[jt]sx?$", rel):
-        for m in _JS_IMPORT.finditer(text):
-            target = (Path(rel).parent / m.group(1)).as_posix()
-            parts: list[str] = []
-            for seg in target.split("/"):
-                parts = parts[:-1] if seg == ".." else parts + ([seg] if seg not in (".", "") else [])
-            t = "/".join(parts)
-            # TypeScript ESM imports name the compiled file: "./routes/activity.js" is src/routes/activity.ts
-            ts = re.sub(r"\.(m?)js(x?)$", r".\1ts\2", t) if re.search(r"\.m?jsx?$", t) else ""
-            for cand in (t, t + ".js", t + ".ts", t + ".jsx", t + ".tsx", t + "/index.js", t + "/index.ts",
-                         *([ts] if ts else [])):
-                if (pdir / cand).is_file():
-                    out.append(cand)
-                    break
+        out = js_imports(pdir, rel)
+    return out
+
+
+def _js_file(pdir: Path, target: str) -> str | None:
+    """The file an import path names: "src/pages/../api/client" -> src/api/client.ts."""
+    parts: list[str] = []
+    for seg in target.split("/"):
+        parts = parts[:-1] if seg == ".." else parts + ([seg] if seg not in (".", "") else [])
+    t = "/".join(parts)
+    # TypeScript ESM imports name the compiled file: "./routes/activity.js" is src/routes/activity.ts
+    ts = re.sub(r"\.(m?)js(x?)$", r".\1ts\2", t) if re.search(r"\.m?jsx?$", t) else ""
+    return next((c for c in (t, t + ".js", t + ".ts", t + ".jsx", t + ".tsx", t + "/index.js", t + "/index.ts",
+                             *([ts] if ts else [])) if (pdir / c).is_file()), None)
+
+
+def _text(pdir: Path, rel: str) -> str:
+    try:
+        return (pdir / rel).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def js_imports(pdir: Path, rel: str, alias: tuple[str, str] | None = None) -> list[str]:
+    """The project's own files a JS/TS file (or a .vue/.svelte one) imports; alias: js_alias()."""
+    text = _text(pdir, rel)
+    targets = [(Path(rel).parent / t).as_posix() for t in _JS_IMPORT.findall(text)]
+    if alias:
+        targets += [alias[1] + t for prefix, t in _JS_ALIAS.findall(text) if prefix == alias[0]]
+    return [f for t in targets if (f := _js_file(pdir, t))]
+
+
+def js_alias(pdir: Path, files: list[str]) -> tuple[str, str] | None:
+    """("@/", "src/") when one of these files imports a project file as "@/api/client" for src/api/client.ts.
+    shortcut: the usual @/ and ~/ only; read "paths" in tsconfig.json when a project names its alias differently."""
+    return next(((prefix, base) for f in files for prefix, t in _JS_ALIAS.findall(_text(pdir, f))
+                 for base in ("src/", "") if _js_file(pdir, base + t)), None)
+
+
+_JS_SKIP = re.compile(r"//[^\n]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`", re.S)
+_JS_EXPORT = re.compile(r"^export\s+(default\b\s*)?(?:(?:async|abstract)\s+)*(?:(function\*?|class|const|let|enum)\s+"
+                        r"([\w$]+)|(?:const\s*)?\{([^}]*)\})?", re.M)
+_JS_CALL = re.compile(r"\s*([:=]\s*(?:async\s*)?)?(<[^(]*>)?\(")          # after a name: (..), <T>(..), = (..), : (..)
+_JS_MEMBER = re.compile(r"\s*(?:(?:public|static|async|override|readonly)\s+)*(?!(?:private|protected|constructor)\b)"
+                        r"([A-Za-z_$][\w$]*)(?=\s*[?!]?\s*(?:[(<:,=]|$))", re.M)
+
+
+def _js_close(code: str, i: int) -> int:
+    """The position just after the bracket that closes the one at i."""
+    depth = 0
+    for k in range(i, len(code)):
+        depth += (code[k] in "([{") - (code[k] in ")]}")
+        if not depth:
+            return k + 1
+    return len(code)
+
+
+def _js_params(text: str, code: str, i: int) -> str | None:
+    """"<T>(path: string): Promise<T>" when the name that ends at i is a function, an arrow or a method, else None."""
+    m = _JS_CALL.match(code, i)
+    if not m:
+        return None
+    end = _js_close(code, m.end() - 1)
+    after = re.compile(r"(\s*:[^\n]*?)?\s*" + ("=>" if m[1] else r"[{;\n]")).match(code, end)
+    if m[1] and not after:                          # a value in brackets: (1 + 2) * 3
+        return None
+    returns = text[end:after.end(1)] if after and after[1] else ""
+    return (m[2] or "") + text[m.end() - 1:end] + (returns if returns.count("<") == returns.count(">") else "")
+
+
+def _js_members(text: str, code: str, i: int, ends: str) -> list[str]:
+    """The public members of the object, enum or class body that opens at i; `ends`: what comes before a member."""
+    out, depth, start, k, last = [], 0, True, i + 1, _js_close(code, i) - 1
+    while k < last:
+        if start and not depth and (m := _JS_MEMBER.match(code, k, last)):
+            out.append(m[1] + (_js_params(text, code, m.end()) or ""))
+            k, start = m.end(), False
+            continue
+        depth += (code[k] in "([{") - (code[k] in ")]}")
+        start = not depth and (code[k] in ends or start and code[k].isspace())
+        k += 1
+    return out
+
+
+def exports(pdir: Path, rel: str, width: int = 240) -> list[str]:
+    """What a JS/TS module gives to others, with parameters: "api<T>(path: string): Promise<T>", "store { get(), size }",
+    "default App()". Types are left out: core/test_context.py: data_model lists them.
+    shortcut: a .vue or .svelte component is only "default", without its props; read defineProps when one runs."""
+    if rel.endswith((".vue", ".svelte")):
+        return ["default"]
+    raw, out = _text(pdir, rel), []
+    text = _JS_SKIP.sub(lambda m: " " * len(m[0]) if m[0][0] == "/" else m[0], raw)      # comments blanked
+    code = _JS_SKIP.sub(lambda m: " " * len(m[0]), raw)                                   # strings too: same positions
+    for m in _JS_EXPORT.finditer(code):
+        default, kind, name, names = m.groups()
+        if names is not None and not default:       # export { a, b as c }; export const { a, b } = ...
+            out += [n.split()[-1] for n in names.split(",") if n.strip() and n.split()[0] != "type"]
+            continue
+        if not name:
+            out += ["default"] if default else []
+            continue
+        at, body = m.end(), []
+        if kind == "class":
+            opens = code.find("{", at)
+            name = f"class {name}{text[at:opens]}".rstrip()
+            body = _js_members(text, code, opens, ";}\n") if opens > 0 else []
+        elif (params := _js_params(text, code, at)) is not None:
+            name += params
+        elif typed := re.compile(r"\s*:\s*([^=\n]+?)\s*=").match(text, at):
+            name += ": " + typed[1]
+        elif opens := re.compile(r"\s*=?\s*\{").match(code, at):
+            body = _js_members(text, code, opens.end() - 1, ",")
+        sig = " ".join((name + (" { " + ", ".join(body) + " }" if body else "")).split())
+        out.append(("default " if default else "") + (sig if len(sig) <= width else sig[:width] + "..."))
     return out
 
 

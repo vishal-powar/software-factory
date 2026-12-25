@@ -251,7 +251,9 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         if region_edit.possible(part_dir, files):
             log.emit("guard", phase="build", task=task["id"], guard="region edit",
                      what=f"the files to edit do not fit any model's request whole (~{smallest} tokens): the model "
-                          "edits the lines it picks from each large file")
+                          "edits the lines it picks from each large file" if not spec.get("context_first") else
+                          "the files to edit do not fit Aider's request beside the task's contract, tests and data "
+                          f"(~{smallest} tokens): edited by region, whole where the smaller request holds them")
             return region_edit.run(part_dir, task, criteria, conventions, feedback, files, usable, log=log,
                                    attempt=attempt)
         big = sorted([f for f in files if (part_dir / f).is_file()], key=lambda f: -(part_dir / f).stat().st_size)[:2]
@@ -461,14 +463,45 @@ def _sections(conventions) -> list[tuple[str, str]]:
 
 
 REQUIRED_SECTIONS = {"where"}     # "where the code goes" (a big file's new sibling): the edit depends on it
+# required too with agents.builder.context_first: left out, a weak model invents the paths and fields, the types of the
+# ids, the helpers it imports and what the tests check (rerun 309a and its baseline, 25 Dec: each broke a build)
+CONTEXT_SECTIONS = {"API contract", "tests", "data model", "project files"}
+CONTEXT_SHARE = 1 / 3             # of a model's request, for all of these together: the rest is for the code
 MAPS = (2048, 1024, 512, 256)     # repo map sizes tried, largest first (never above the configured one)
+
+
+def fit_context(conventions, entry: str, spec: dict) -> tuple[list[tuple[str, str]], set[str]]:
+    """The context sections for this model and the names of the required ones. With `context_first` the required ones
+    share CONTEXT_SHARE of its request: the short ones whole, the long ones cut at a line, none left out."""
+    from core import guards
+    secs = _sections(conventions)
+    if not spec.get("context_first"):
+        return secs, REQUIRED_SECTIONS
+    text = dict(secs)
+    left = guards.room(entry, reserved_output(entry, spec)) * 4 * CONTEXT_SHARE           # characters
+    parts = sorted(CONTEXT_SECTIONS & set(text), key=lambda n: len(text[n]))
+    for i, n in enumerate(parts):
+        most = left / (len(parts) - i)
+        if len(text[n]) > most:
+            text[n] = text[n][:int(most)].rsplit("\n", 1)[0] + "\n... (cut: the rest does not fit)"
+        left -= len(text[n])
+    return list(text.items()), REQUIRED_SECTIONS | CONTEXT_SECTIONS
+
+
+def unseen_tests(part_dir: Path, task: dict, files: list[str], secs: list[tuple[str, str]]) -> list[str]:
+    """The task's test files that the context does not show: all of them without a "tests" section, else only the old
+    tests the task may update (they must be in the chat to be edited)."""
+    shown = "tests" in dict(secs)
+    return [f for f in files if is_test_file(f) and (part_dir / f).exists()
+            and (not shown or f in (task.get("update_tests") or []))]
 
 
 def plan_prompt(part_dir: Path, task: dict, criteria: list[dict], conventions, feedback: str | None,
                 files: list[str], read_files: list[str] | None, entry: str, spec: dict, base_map: int,
                 margin: float | None = None) -> dict | None:
     """The best prompt this model's request can hold, or None when even the required part does not fit.
-    Required: the task, its criteria and notes, the files to edit (whole) and the new files. Then, best first, each
+    Required: the task, its criteria and notes, the files to edit (whole) and the new files; with `context_first` also
+    CONTEXT_SECTIONS and the failure details, all counted with `margin`. Then, best first, each
     only while it fits: the first two context sections (the task's part of the API contract, project conventions),
     failure details, the
     test files, the migration file, a pattern file, the other sections (outlines, UI card, design brief), the
@@ -476,16 +509,17 @@ def plan_prompt(part_dir: Path, task: dict, criteria: list[dict], conventions, f
     (our estimate is only checked after the first call), the required part as it is."""
     from core import guards
     margin = MARGIN if margin is None else margin
-    secs = _sections(conventions)
+    first = bool(spec.get("context_first"))
+    secs, need = fit_context(conventions, entry, spec)
     note, latest = migration_hint(part_dir, files)
     existing = [f for f in files if (part_dir / f).exists()]
-    tests = [f for f in existing if is_test_file(f)]
+    tests = unseen_tests(part_dir, task, files, secs)
     edit = [f for f in existing if not is_test_file(f)]
     new = [f for f in files if not (part_dir / f).exists() and not is_test_file(f)]
     reads = [f for f in dict.fromkeys(([latest] if latest else []) + list(read_files or [])) if (part_dir / f).is_file()]
     r = reserved_output(entry, spec)
-    p = {"secs": [n for n, _ in secs if n in REQUIRED_SECTIONS], "fb": 0, "tests": False, "reads": [],
-         "playbook": False, "map": 0}
+    p = {"secs": [n for n, _ in secs if n in need], "fb": 900 if first and feedback else 0, "tests": False,
+         "reads": [], "playbook": False, "map": 0}
 
     def size(p) -> int:
         text = "\n\n".join(t for n, t in secs if n in p["secs"])
@@ -496,16 +530,17 @@ def plan_prompt(part_dir: Path, task: dict, criteria: list[dict], conventions, f
 
     def ok(p, m) -> bool:
         return guards.fits(entry, int((size(p)[0] - r) * m) + r, r)
-    if not ok(p, 1.0):
+    if not ok(p, margin if first else 1.0):         # a refused request costs the attempt; the region edit does not
         return None
-    optional = [n for n, _ in secs if n not in REQUIRED_SECTIONS]
+    optional = [n for n, _ in secs if n not in need]
     pattern = next((f for f in reads if f != latest and not f.endswith(".md")), None)
-    steps = [(n, {"secs": [n]}) for n in optional[:2]]
-    steps += [("failure details", {"fb": 900})] if feedback else []
+    lead = 1 if first else 2                        # the conventions; the contract before them when it is optional
+    steps = [(n, {"secs": [n]}) for n in optional[:lead]]
+    steps += [("failure details", {"fb": 900})] if feedback and not p["fb"] else []
     steps += [("test files", {"tests": True})] if tests else []
     steps += [(latest, {"reads": [latest]})] if latest else []
     steps += [(pattern, {"reads": [pattern]})] if pattern else []
-    steps += [(n, {"secs": [n]}) for n in optional[2:]]
+    steps += [(n, {"secs": [n]}) for n in optional[lead:]]
     steps += [("playbook", {"playbook": True})]
     steps += [("longer failure details", {"fb": n}) for n in (1800, 3500)] if feedback else []
     steps += [(f, {"reads": [f]}) for f in reads if f not in (latest, pattern)]
@@ -530,12 +565,12 @@ def plan_prompt(part_dir: Path, task: dict, criteria: list[dict], conventions, f
 def required_tokens(part_dir: Path, task: dict, criteria: list[dict], conventions, files: list[str],
                     entry: str, spec: dict) -> int:
     """Size of the required part of the builder's prompt for this model, its reply reserved."""
-    secs = [(n, t) for n, t in _sections(conventions) if n in REQUIRED_SECTIONS]
+    secs, need = fit_context(conventions, entry, spec)
     note, _ = migration_hint(part_dir, files)
     new = [f for f in files if not (part_dir / f).exists() and not is_test_file(f)]
-    tests = [f for f in files if (part_dir / f).exists() and is_test_file(f)]
+    tests = unseen_tests(part_dir, task, files, secs)
     edit = [f for f in files if (part_dir / f).exists() and not is_test_file(f)]
-    msg = message(task, criteria, "\n\n".join(t for _, t in secs), None, True, note, tests, new)
+    msg = message(task, criteria, "\n\n".join(t for n, t in secs if n in need), None, True, note, tests, new)
     return request_tokens(part_dir, msg, edit + new, [], 0, reserved_output(entry, spec))
 
 
@@ -583,7 +618,8 @@ def smallest_fits(part_dir: Path, task: dict, criteria: list[dict], conventions,
                        reserved_output(e, spec)) for e in chain):
         return True
     from agents import region_edit
-    return region_edit.possible(part_dir, files) and region_edit.fits(part_dir, task, criteria, files, chain, margin)
+    return region_edit.possible(part_dir, files) and region_edit.fits(part_dir, task, criteria, files, chain, margin,
+                                                                      conventions)
 
 
 def reserved_output(entry: str, spec: dict) -> int:

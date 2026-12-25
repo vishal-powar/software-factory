@@ -272,7 +272,7 @@ optional lane, not the foundation.
 | ID | Task | Done when | Status |
 | --- | --- | --- | --- |
 | P1.0 | The API contract takes its types from the project: the contract step gets the data model the code declares (`core/test_context.py: data_model`: ORM schemas, TypeScript interfaces, Python models, `CREATE TABLE`; P1.1 reuses it), a request carries what the person picked, and no prompt uses the contest repo as its example. Added 25 Dec after the P0.2 baseline. | T; Q; R: the 309a contract from three models | done: ids right in 17 of 17 replies |
-| P1.1 | Required context first: the task's contract part, the failure details (on a retry), the task's test lines (its `it(...)` blocks) and the data outline of the tables it touches become required; the files to edit go in whole only if they fit after that, otherwise the region edit. | T at 4K/8K/32K: the failure and tests are never left out while a file is sent whole; Q; R 309a task 1 | open |
+| P1.1 | Required context first: the task's contract part, the failure details (on a retry), the task's test lines (its `it(...)` blocks) and the data outline of the tables it touches become required, and the signatures of the project files the task's files import (agreed for frontend tasks; extended to backend after a check, section 9); the files to edit go in whole only if they fit after that, otherwise the region edit. | T at 4K/8K/32K: the failure and tests are never left out while a file is sent whole; Q; R 309a task 1 | built behind `agents.builder.context_first`, **off**: 0 of 3, as the old builder; compare again after P1.3 |
 | P1.2 | No "stuck" on a size dead end: when every model is ruled out by size within an attempt, fall back to the region edit in the same attempt. A reply with reasoning but no answer is "thinking used the reply", not "prompt too large". | T; Q | open |
 | P1.3 | Region edit checks itself each round: a no-op block or code outside blocks, a syntax/type error in the changed files (the stack's own check, changed files only), NEED capped to the room left and files outside the task given as outlines; each goes back to the model in the next round. | T (made-up repo, scripted replies); Q; R 309a tasks 2 and 3 | open |
 | P1.4 | Plan checks without a model: one criterion in one task per part; a soft dependency when a task's criteria use an endpoint the contract gives to another task. Logged as guard lines. | T; Q | open |
@@ -323,6 +323,9 @@ Parked, last: the contest cleanup (rename or remove contest-only files and wordi
 | 25 Dec | `smoke 309a 3` (P0.2), 1 attempt | Aider, Groq free (qwen) | stuck: build failed, 9/10 tests | 7.5K, 1 call | called `api.post`, which the project's API client does not have (it was never shown); order ids typed as strings, as the contract says |
 | 25 Dec | P1.0: the 309a contract asked again, 17 calls | gpt-oss-120b, qwen, gpt-oss-20b, Groq free | id types right in 17 of 17 (before: all text); the chosen orders are in the request in 12 of 12 with the new rule, 4 of 5 without it | 67.6K | order and voyage ids number, tank ids string, as in the database |
 | 25 Dec | `smoke 309a-p10 3` (P1.0), 1 attempt | Aider, Groq free (qwen) | stuck: build failed, 9/10 tests; build errors 6 -> 1, none about ids | 7.3K, 1 call | the same contract and tests as the baseline, only the id types corrected; the error left is a wrong import from the API client, which the builder is never shown (finding 3) |
+| 25 Dec | `smoke 309a-p10 1` (P1.1 first try), 1 attempt | context_first, region edit (qwen) | no code written, wrongly marked partial | 5.1K, 1 call | the model asked for the schema and helpers with empty blocks; led to signatures for backend tasks and "nothing applied is no edit" |
+| 25 Dec | `smoke 309a-p10 1`, `2`, `3` (P1.1), 1 attempt each | context_first, region edit (qwen) | 0 of 3: build failed (32/34 tests); no code written; build failed (9/10) | 19.2K, 3 calls | replies of 1 and 3 ended exactly at the 2,000-token limit |
+| 25 Dec | `smoke 309a-p10 1`, `2` (comparison), 1 attempt each | old builder (qwen; fixer gpt-oss-20b) | 0 of 2: build failed (32/34); build failed (32/33) | 24.5K, 4 calls | id type mix-ups in both, with the corrected contract |
 
 **Baseline (P0.2): 0 of 3 tasks done, 32.3K tokens, 5 calls, one attempt each.** P3.6 compares with this: same
 command, same tasks. Logs of tasks 2 and 3: `runs/r-20261223-103026-309a-smoke-2-125622` and `...-smoke-3-125805`
@@ -341,7 +344,19 @@ What the baseline showed:
 4. The fixer gets the first 2,500 characters of each changed file, not the lines around the error: for task 2 it
    advised on a line it could not see.
 
+**What the P1.1 comparison showed (one attempt per task, so chance plays a part):** context_first did not beat the old
+builder (0 of 3 each), so it stays off.
+1. The reply is now the limit: in tasks 1 and 3 it stopped at 2,000 tokens, the edits after it were lost and the half
+   change went to the gate (task 3: only unused imports left, no wrong import or id type). The region edit sees a cut
+   reply only when it holds no complete block. It should keep the complete blocks and ask for the rest (P1.3).
+2. Task 2: the model again asked for files with empty blocks, although told that none can be shown. P1.3 sends such a
+   reply back in the next round.
+3. Task 1: the data model lists only tables the task's text names; the code also needed products, tanks and orders, and
+   guessed their id types and a field.
+4. Groq refused three requests on an output limit for qwen (1,000 output tokens a minute), which `guards.py` does not
+   know: it was read as a limit on the whole request.
+
 Proposed, not agreed yet:
-- P1.1 also requires the signatures of the project files a frontend task's files import (finding 3): after P1.0 this
-  is the only build error left in task 3.
+- P1.3 also continues a cut reply (1). P1.2 also learns the output limit as its own kind (4).
+- The data model also lists the tables the task's files import (3).
 - P1.6 also gives the fixer the lines around each error (finding 4).

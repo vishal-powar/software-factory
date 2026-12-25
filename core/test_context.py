@@ -1,4 +1,4 @@
-"""What the test writer (and the test doctor) must know about an existing app before writing a test for it.
+"""What the test writer, the test doctor and the builder must know about an existing app before they write for it.
 
 Final run fc61 (12 Dec): the test writer never saw the project's test helpers, never saw the existing voyage tests
 (chosen by file NAME, and "operations.test.ts" does not match "voyages"), saw voyages.ts cut off at 5,000 characters
@@ -9,6 +9,8 @@ doctor then "corrected" one to a route that does not exist. Everything here is r
 - tests_by_content(pdir, ...)  the project's tests that talk about the same things as the task
 - seed_summary(pdir)           the start of the seed data file
 - data_model(pdir, text)       the tables and data types the code declares, with field types
+- signatures(pdir, files, ..)  what the project's modules these files import export, with parameters (JS/TS)
+- task_tests(pdir, files)      the task's own tests, without comments and blank lines
 - fit_code(text, room)         a long file as its head plus an outline of the rest, never a blind cut
 """
 from __future__ import annotations
@@ -96,6 +98,29 @@ COLUMN_RX = re.compile(r"\s*(?!(?:CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|KEY|IN
                        r"\s+(\w+(?:\([\d, ]+\))?)", re.I)
 
 
+def _words(name: str) -> list[str]:
+    """"InvoiceLines" -> invoice, line; "category" and "categories" are one word."""
+    return [re.sub(r"(ies|y|s)$", "", w.lower()) for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+", name)]
+
+
+def _mentions(name: str, said: Counter) -> float:
+    """How often the text names it: the average over the name's words, so a table comes before longer names that
+    contain its word."""
+    ws = _words(name)
+    return sum(said[w] for w in ws) / max(1, len(ws))
+
+
+def _first_lines(lines: list[str], limit: int) -> str:
+    """As many whole lines as `limit` characters hold; always the first (cut when it alone is longer)."""
+    out, room = [], limit
+    for ln in lines:
+        if out and len(ln) > room:
+            break
+        out.append(ln[:room])
+        room -= len(ln) + 1
+    return "\n".join(out)
+
+
 def data_model(pdir: Path, text: str, limit: int = 2400) -> str:
     """The tables and data types the code declares, one per line with the type of each field
     ("src/db/schema.ts: invoices { id serial, customerId text }"): those `text` mentions, most mentioned first, or all
@@ -104,17 +129,12 @@ def data_model(pdir: Path, text: str, limit: int = 2400) -> str:
     shortcut: Java, Go, C# and Prisma types come from SQL only, and a column added by a later ALTER TABLE is missed;
     add them here when such a project runs."""
     from core import repo
-    # "InvoiceLines" -> invoice, line; "category" and "categories" are one word
-    words = lambda s: [re.sub(r"(ies|y|s)$", "", w.lower()) for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+", s)]
-    pdir, said = Path(pdir), Counter(words(text))
+    pdir, said = Path(pdir), Counter(_words(text))
     found: dict[str, tuple[float, str]] = {}
 
     def add(rel: str, name: str, fields: str, parent: str = "") -> None:
-        # scored by the average over the name's words: a table comes before longer names that contain its word.
         # invoiceLines and invoice_lines are one table
-        ws = words(name)
-        found.setdefault(name.replace("_", "").lower(),
-                         (sum(said[w] for w in ws) / max(1, len(ws)), f"{rel}: {name}{parent} {{ {fields} }}"))
+        found.setdefault(name.replace("_", "").lower(), (_mentions(name, said), f"{rel}: {name}{parent} {{ {fields} }}"))
     sources = [r for r in _sources(pdir) if not SEED_RX.search(r)]      # a seed script's helper types are not the app's
     for rel in sources:
         for ln in repo.outline(pdir, rel, 100_000).splitlines():
@@ -126,13 +146,44 @@ def data_model(pdir: Path, text: str, limit: int = 2400) -> str:
             cols = re.split(r",(?![^()]*\))", re.sub(r"--[^\n]*", "", body))
             add(rel, name, ", ".join(f"{m.group(1)} {m.group(2)}" for c in cols if (m := COLUMN_RX.match(c))))
     ranked = sorted(found.values(), key=lambda x: -x[0])
-    out, room = [], limit
-    for _, ln in [x for x in ranked if x[0]] or ranked:
-        if out and len(ln) > room:
-            break
-        out.append(ln[:room])
-        room -= len(ln) + 1
-    return "\n".join(out)
+    return _first_lines([ln for _, ln in [x for x in ranked if x[0]] or ranked], limit)
+
+
+def signatures(pdir: Path, files: list[str], text: str, limit: int = 2400) -> str:
+    """What the project's own JS/TS modules give to these files, one module per line with the parameters
+    ("@/api/client: get<T>(path: string), post<T>(path: string, body: unknown)"): the modules the files import (for a
+    new file, those the files next to it import) and what these import in turn; the most imported and most named in
+    `text` first; cut at a whole line. The builder invented such names: an `apiClient` the project's API client does
+    not export (309a task 3, 25 Dec)."""
+    from core import repo
+    pdir, said = Path(pdir), Counter(_words(text))
+    near: list[str] = []
+    for f in files:
+        p = pdir / f
+        near += [f] if p.is_file() else [x.relative_to(pdir).as_posix() for x in sorted(p.parent.glob("*" + p.suffix))
+                                         if not TESTISH.search(x.name)]
+    alias = repo.js_alias(pdir, near + [m for f in near for m in repo.js_imports(pdir, f)])
+    used = Counter(m for f in near for m in repo.js_imports(pdir, f, alias))
+    for m in list(used):
+        used.update(repo.js_imports(pdir, m, alias))
+    lines = []
+    for m in sorted(used, key=lambda m: -(used[m] + _mentions(Path(m).stem, said))):
+        if m in files or not (gives := repo.exports(pdir, m)):
+            continue
+        if alias and m.startswith(alias[1]):                    # as the project writes it: "@/api/client"
+            m = alias[0] + re.sub(r"(/index)?\.[cm]?[jt]sx?$", "", m[len(alias[1]):])
+        lines.append(f"{m}: " + ", ".join(gives))
+    return _first_lines(lines, limit)
+
+
+COMMENT_RX = re.compile(r"^[ \t]*(?://[^\n]*|#[ !][^\n]*|/\*(?:(?!\*/).)*\*/[ \t]*)$", re.M | re.S)
+
+
+def task_tests(pdir: Path, files: list[str]) -> str:
+    """These test files without comment lines and blank lines: what a task's code must satisfy, imports included (they
+    name the files and exports the task creates)."""
+    return "\n".join(f"--- {f} ---\n" + "\n".join(ln.rstrip() for ln in COMMENT_RX.sub("", _read(Path(pdir) / f)).splitlines()
+                                                 if ln.strip()) for f in files if (Path(pdir) / f).is_file())
 
 
 def keywords(task_files: list[str], title: str) -> set[str]:

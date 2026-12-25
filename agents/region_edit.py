@@ -15,8 +15,8 @@ import json
 import re
 from pathlib import Path
 
-from agents.builder import (MARGIN, _sections, _short, builder_models, is_test_file, message, migration_hint,
-                            reserved_output)
+from agents.builder import (MARGIN, _short, builder_models, fit_context, is_test_file, message, migration_hint,
+                            reserved_output, unseen_tests)
 from core.settings import config
 
 CONTEXT = 3          # lines shown before and after each picked range
@@ -28,9 +28,11 @@ FORMAT = ("Reply with SEARCH/REPLACE blocks only, each in this form:\n"
           "path/of/the/file\n<<<<<<< SEARCH\n(lines copied exactly from the text shown)\n=======\n(the new lines)\n"
           ">>>>>>> REPLACE\n"
           "Copy the SEARCH lines exactly from the lines shown, enough of them to be unique in the file; keep each "
-          "block short. To create a new file, leave SEARCH empty. Only the files listed may be changed.\n"
-          "Make every change you can with the lines shown now. If another place you must change or match is not "
-          "shown, add a line for it after your blocks: NEED <file> <first>-<last> (it is shown next).")
+          "block short. To create a new file, leave SEARCH empty. Only the files listed may be changed.")
+MORE = ("\nMake every change you can with the lines shown now. If another place you must change or match is not "
+        "shown, add a line for it after your blocks: NEED <file> <first>-<last> (it is shown next).")
+ALL_SHOWN = ("\nEvery file you may change is shown whole and no other file can be shown: write the complete change now, "
+             "using only the names, types and exports given above.")
 SYSTEM = ("You change code by SEARCH/REPLACE blocks. Reply with the blocks only (or NEED lines): no explanation, no "
           "plan, no prose: a reply that runs out of room changes nothing.")
 NEED = re.compile(r"^\s*NEED\s+(\S+)\s+(\d+)\s*-\s*(\d+)", re.M)
@@ -70,10 +72,13 @@ def skeleton(text: str, max_tokens: int) -> str:
     return "\n".join(map(row, keep))
 
 
-def _split(part_dir: Path, files: list[str], room: float) -> tuple[list[str], list[str]]:
-    """(files shown whole, files shown as slices): the smallest whole while they take at most WHOLE_SHARE of room."""
+def _split(part_dir: Path, files: list[str], room: float, all_whole: bool = False) -> tuple[list[str], list[str]]:
+    """(files shown whole, files shown as slices): the smallest whole while they take at most WHOLE_SHARE of room;
+    all_whole: every file whole when room holds them all."""
     edit = sorted([f for f in files if (part_dir / f).is_file() and not is_test_file(f)],
                   key=lambda f: (part_dir / f).stat().st_size)
+    if all_whole and sum((part_dir / f).stat().st_size // 4 for f in edit) <= room:
+        return edit, []
     whole, used = [], 0
     for f in edit:
         t = (part_dir / f).stat().st_size // 4
@@ -85,21 +90,26 @@ def _split(part_dir: Path, files: list[str], room: float) -> tuple[list[str], li
     return [f for f in whole if f not in big], big
 
 
-def _base(part_dir, task, criteria, conventions, feedback, files, sections_room: float | None) -> str:
-    """The edit step's instruction: the task, its notes, and the context sections that fit sections_room."""
+def _base(part_dir, task, criteria, secs, need, feedback, files, left: float) -> str:
+    """The edit step's instruction: the task, its notes, the required sections and the others that fit `left` tokens."""
     note, _ = migration_hint(part_dir, files)
-    tests = [f for f in files if (part_dir / f).exists() and is_test_file(f)]
     new = [f for f in files if not (part_dir / f).exists() and not is_test_file(f)]
     chosen: list[str] = []
-    for name, text in _sections(conventions):
-        if name == "where" or sections_room is None or _tok("\n\n".join(chosen + [text])) <= sections_room:
+    for name, text in secs:
+        if name in need:
             chosen.append(text)
-    return message(task, criteria, "\n\n".join(chosen), _short(feedback, 900), True, note, tests, new)
+        elif _tok(text) <= left:
+            chosen.append(text)
+            left -= _tok(text)
+    return message(task, criteria, "\n\n".join(chosen), _short(feedback, 900), True, note,
+                   unseen_tests(part_dir, task, files, secs), new)
 
 
 def _plan(part_dir: Path, task: dict, criteria: list[dict], conventions, feedback, files: list[str],
           models: list[str], margin: float = MARGIN) -> dict | None:
-    """Sizes for the model with the most room: whole and sliced files, skeleton tokens, the most lines to show."""
+    """Sizes for the model with the most room: whole and sliced files, skeleton tokens, the most lines to show. With
+    `context_first` the files take what the required context leaves: all whole when they fit (this request has no
+    ~1,500-token system prompt as Aider's has), and then there is nothing to pick."""
     from core import guards
     spec = config("agents")["builder"]
     if not models:
@@ -108,10 +118,11 @@ def _plan(part_dir: Path, task: dict, criteria: list[dict], conventions, feedbac
     room = guards.room(entry, reserved_output(entry, spec)) / margin
     if room == float("inf"):
         room = 10 ** 6
-    whole, big = _split(part_dir, files, room)
-    base = _base(part_dir, task, criteria, [(n, t) for n, t in _sections(conventions) if n == "where"], feedback,
-                 files, None)
-    fixed = _tok(base) + _tok(FORMAT) + sum((part_dir / f).stat().st_size // 4 for f in whole) + 50 * len(files)
+    secs, need = fit_context(conventions, entry, spec)
+    fixed = _tok(_base(part_dir, task, criteria, secs, need, feedback, files, 0)) + _tok(FORMAT + MORE) + 50 * len(files)
+    first = bool(spec.get("context_first"))
+    whole, big = _split(part_dir, files, room - fixed if first else room, first)
+    fixed += sum((part_dir / f).stat().st_size // 4 for f in whole)
     line_chars = max(20, sum((part_dir / f).stat().st_size for f in big) //
                      max(1, sum(len((part_dir / f).read_text(encoding="utf-8", errors="replace").splitlines())
                                 for f in big)))
@@ -119,14 +130,16 @@ def _plan(part_dir: Path, task: dict, criteria: list[dict], conventions, feedbac
     pick_room = guards.room(entry, PICK_REPLY) / margin
     sk_tokens = int((min(pick_room, 10 ** 6) - _tok(task.get("title", "")) - 60 * len(criteria) - 300) / max(1, len(big)))
     return {"entry": entry, "room": room, "whole": whole, "big": big, "fixed": fixed, "max_lines": max_lines,
-            "skeleton_tokens": sk_tokens}
+            "skeleton_tokens": sk_tokens, "secs": secs, "need": need}
 
 
 def fits(part_dir: Path, task: dict, criteria: list[dict], files: list[str], models: list[str] | None = None,
-         margin: float = MARGIN) -> bool:
-    """Can a region edit work on these models: enough room to show MIN_LINES lines and a usable skeleton?"""
-    plan = _plan(part_dir, task, criteria, [], None, files, builder_models() if models is None else models, margin)
-    return bool(plan) and plan["max_lines"] >= MIN_LINES and plan["skeleton_tokens"] >= 100
+         margin: float = MARGIN, conventions=()) -> bool:
+    """Can a region edit work on these models: every file whole, or enough room to show MIN_LINES lines of the large
+    ones and a usable skeleton?"""
+    plan = _plan(part_dir, task, criteria, conventions, None, files, builder_models() if models is None else models,
+                 margin)
+    return bool(plan) and (not plan["big"] or (plan["max_lines"] >= MIN_LINES and plan["skeleton_tokens"] >= 100))
 
 
 def parse_blocks(reply: str) -> list[tuple[str, str, str]]:
@@ -250,30 +263,32 @@ def run(part_dir: Path, task: dict, criteria: list[dict], conventions, feedback:
     from llm.gateway import AllModelsFailed, call_model
     spec = config("agents")["builder"]
     plan = _plan(part_dir, task, criteria, conventions, feedback, files, models)
-    if not plan or plan["max_lines"] < MIN_LINES:
+    if not plan or (plan["big"] and plan["max_lines"] < MIN_LINES):
         return False, ("NO_MODEL_FITS: even a region edit does not fit any builder model's request "
                        f"(room for ~{plan['max_lines'] if plan else 0} lines of the files)")
     big, tid = plan["big"], task.get("id")
-    crit = "\n".join(f"- {c['id']}: {c['text']}" for c in criteria) or "- (see the title)"
-    sk = "\n\n".join(f"File {f} ({len((part_dir / f).read_text(encoding='utf-8', errors='replace').splitlines())} "
-                     f"lines):\n" + skeleton((part_dir / f).read_text(encoding="utf-8", errors="replace"),
-                                            plan["skeleton_tokens"]) for f in big)
-    pick_msg = (f"Task: {task.get('title', '')}\nAcceptance criteria:\n{crit}\n\n"
-                "These files are too large to show whole. Each is shown as a skeleton: 'line number: line', with "
-                "deeper lines left out. Pick the line ranges you must see to make this task's change: where code is "
-                "added or changed, and the code it must fit with. At most "
-                f"{plan['max_lines']} lines in all.\n"
-                'Reply with JSON only: {"ranges": [{"file": "<path>", "start": <first line>, "end": <last line>}]}'
-                f"\n\n{sk}")
-    try:
-        picked = picked_ranges(call_model(spec["model_chain"], [{"role": "user", "content": pick_msg}], log=log,
-                                          agent="builder", phase="build", task=tid, json_mode=True,
-                                          max_tokens=PICK_REPLY))
-    except AllModelsFailed as e:
-        return False, f"region edit: the pick step failed: {e}"
-    ranges = _ranges(picked, big, part_dir, plan["max_lines"])
-    if not ranges:
-        return False, "region edit: the model picked no usable line ranges"
+    ranges: dict[str, list[tuple[int, int]]] = {}
+    if big:
+        crit = "\n".join(f"- {c['id']}: {c['text']}" for c in criteria) or "- (see the title)"
+        sk = "\n\n".join(f"File {f} ({len((part_dir / f).read_text(encoding='utf-8', errors='replace').splitlines())} "
+                         f"lines):\n" + skeleton((part_dir / f).read_text(encoding="utf-8", errors="replace"),
+                                                plan["skeleton_tokens"]) for f in big)
+        pick_msg = (f"Task: {task.get('title', '')}\nAcceptance criteria:\n{crit}\n\n"
+                    "These files are too large to show whole. Each is shown as a skeleton: 'line number: line', with "
+                    "deeper lines left out. Pick the line ranges you must see to make this task's change: where code is "
+                    "added or changed, and the code it must fit with. At most "
+                    f"{plan['max_lines']} lines in all.\n"
+                    'Reply with JSON only: {"ranges": [{"file": "<path>", "start": <first line>, "end": <last line>}]}'
+                    f"\n\n{sk}")
+        try:
+            picked = picked_ranges(call_model(spec["model_chain"], [{"role": "user", "content": pick_msg}], log=log,
+                                              agent="builder", phase="build", task=tid, json_mode=True,
+                                              max_tokens=PICK_REPLY))
+        except AllModelsFailed as e:
+            return False, f"region edit: the pick step failed: {e}"
+        ranges = _ranges(picked, big, part_dir, plan["max_lines"])
+        if not ranges:
+            return False, "region edit: the model picked no usable line ranges"
     from core import guards
 
     def edit(ranges: dict) -> str:
@@ -285,11 +300,13 @@ def run(part_dir: Path, task: dict, criteria: list[dict], conventions, feedback:
         shown_text = "\n\n".join(shown)
         room_for_sections = plan["room"] - _tok(shown_text) - plan["fixed"] + sum(
             (part_dir / f).stat().st_size // 4 for f in plan["whole"])
-        base = _base(part_dir, task, criteria, conventions, feedback, files, max(0, room_for_sections))
+        base = _base(part_dir, task, criteria, plan["secs"], plan["need"], feedback, files, max(0, room_for_sections))
         reply_max = reserved_output(plan["entry"], spec)
-        text = call_model(spec["model_chain"], [{"role": "system", "content": SYSTEM},
+        text = call_model(spec["model_chain"], [{"role": "system", "content": SYSTEM if big else
+                                                 SYSTEM.replace(" (or NEED lines)", "")},
                                                 {"role": "user", "content": f"{base}\n\nThe files of this task:\n\n"
-                                                                            f"{shown_text}\n\n{FORMAT}"}],
+                                                                            f"{shown_text}\n\n{FORMAT}"
+                                                                            + (MORE if big else ALL_SHOWN)}],
                           log=log, agent="builder", phase="build", task=tid, max_tokens=reply_max)
         if not parse_blocks(text) and _tok(text) >= reply_max * 0.9:      # cut short: more room next time
             n = guards.note_reply_cut(plan["entry"], int(spec.get("max_output_tokens", 2500)))
@@ -298,7 +315,7 @@ def run(part_dir: Path, task: dict, criteria: list[dict], conventions, feedback:
         return text
     applied: list[str] = []
     problems: list[str] = []
-    seen: list[str] = []
+    seen: list[str] = [f"{f} (whole)" for f in plan["whole"]]
     reply = ""
     try:
         for rnd in range(ROUNDS):
@@ -324,4 +341,6 @@ def run(part_dir: Path, task: dict, criteria: list[dict], conventions, feedback:
     out = "\n".join([f"Region edit (attempt {attempt}): lines shown {shown_names}"] + applied + problems)
     if problems:
         log.emit("edit_errors", phase="build", task=tid, attempt=attempt, errors=problems[:5])
-    return True, out + ("\n" + reply[-1500:] if not applied else "")
+    # nothing applied is no edit: the gate would judge the untouched code and call it partial (smoke 309a-p10 1)
+    ran = bool(applied) or not spec.get("context_first")
+    return ran, out + ("\n" + reply[-1500:] if not applied else "")

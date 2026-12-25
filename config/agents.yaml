@@ -42,6 +42,9 @@ builder:
   map_tokens_existing: 768  # was 2048, then 1024: under Groq's 8K tokens/minute a builder call must stay ~6K
   max_output_tokens: 2000   # Aider asks for at most this many output tokens: prompt (~5K) + output stays
                             # under Groq's free 8K tokens/minute per model (rehearsal 11 Dec: 413 "too large")
+  context_first: false      # true: the API contract, the task's tests, the data types, what the project's modules
+                            # export and the last failure are in every request; the files to edit take
+                            # what is left, by region when they do not fit whole (handoff.md P1.1)
 
 fixer:                      # compile/lint-only failures: error lines + changed files -> one instruction
   prompt: fixer.md

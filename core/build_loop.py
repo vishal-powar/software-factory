@@ -986,18 +986,34 @@ def size_report(sup, ws: Path, task: st.Task, stack: str) -> dict:
                                   builder_mod.reserved_output(e, spec))})
     from agents import region_edit
     region = not fits and region_edit.possible(pdir, files) and \
-        region_edit.fits(pdir, task.model_dump(), criteria, files, models, builder_mod.MARGIN)
+        region_edit.fits(pdir, task.model_dump(), criteria, files, models, builder_mod.MARGIN, secs())
     return {"tokens": tokens, "fits": fits, "region": region, "files": files, "moved": moved}
 
 
-def _call_conventions(sup, pdir: Path, task: st.Task, role: str,
-                      sections: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def _context(sup, pdir: Path, task: st.Task, test_files: list[str]) -> list[tuple[str, str]]:
+    """What a weak model otherwise invents, as sections the builder never leaves out (agents.builder.context_first):
+    the task's tests, the data types and what the project's modules export (a backend task without it wrote no code and
+    asked for the schema and the helpers instead: smoke 309a-p10 1, 25 Dec)."""
+    from core import test_context as tc
+    text = " ".join([task.title, *task.files] + [c["text"] for c in _criteria(sup, task.criteria)])
+    parts = [("tests", "TESTS THIS TASK MUST PASS (already written, do not edit them; create the files and names they "
+                       "import):", tc.task_tests(pdir, test_files)),
+             ("data model", "THE PROJECT'S DATA TYPES (use these names and types exactly, ids too):",
+              tc.data_model(pdir, text)),
+             ("project files", "WHAT THE PROJECT'S OWN FILES EXPORT (import only names listed here or seen in the code "
+                               "shown, never a guessed one):", tc.signatures(pdir, task.files, text))]
+    return [(name, f"{head}\n{t}") for name, head, t in parts if t]
+
+
+def _call_conventions(sup, pdir: Path, task: st.Task, role: str, sections: list[tuple[str, str]],
+                      test_files: list[str] = ()) -> list[tuple[str, str]]:
     """Everything the builder's instruction carries besides the task, as sections in priority order: API contract,
     conventions, outlines of big files the model asked for, the UI library card, the design brief. The builder
     keeps what its model's request holds (agents/builder.py: plan_prompt); the size check before the tests counts
     the same sections (rerun ebdf, 14 Dec: the check left out the brief and the card, passed, and the builder then
     found no model)."""
-    out = list(sections)
+    first = builder_mod.config("agents")["builder"].get("context_first")
+    out = (_context(sup, pdir, task, test_files) if first else []) + list(sections)
     if sup.existing_repo:
         from core import repo
         out += [(f"outline of {f}", f"Outline of {f} (too large to show whole; use only the names listed; do not ask "
@@ -1150,7 +1166,7 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
                     told_must = must
                 files = files + must
         read = []
-        conv_call = _call_conventions(sup, pdir, task, role, sections)
+        conv_call = _call_conventions(sup, pdir, task, role, sections, test_files)
         big_asked = _wanted(pdir, task)[1] if sup.existing_repo else []
         if big_asked and big_asked != told_outline:
             log.emit("notice", phase="build", task=task.id,

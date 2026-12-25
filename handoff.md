@@ -274,7 +274,7 @@ optional lane, not the foundation.
 | P1.0 | The API contract takes its types from the project: the contract step gets the data model the code declares (`core/test_context.py: data_model`: ORM schemas, TypeScript interfaces, Python models, `CREATE TABLE`; P1.1 reuses it), a request carries what the person picked, and no prompt uses the contest repo as its example. Added 25 Dec after the P0.2 baseline. | T; Q; R: the 309a contract from three models | done: ids right in 17 of 17 replies |
 | P1.1 | Required context first: the task's contract part, the failure details (on a retry), the task's test lines (its `it(...)` blocks) and the data outline of the tables it touches become required, and the signatures of the project files the task's files import (agreed for frontend tasks; extended to backend after a check, section 9); the files to edit go in whole only if they fit after that, otherwise the region edit. | T at 4K/8K/32K: the failure and tests are never left out while a file is sent whole; Q; R 309a task 1 | built behind `agents.builder.context_first`, **off**: 0 of 3, as the old builder; compare again after P1.3 |
 | P1.2 | No "stuck" on a size dead end: when every model is ruled out by size within an attempt, fall back to the region edit in the same attempt. A reply with reasoning but no answer is "thinking used the reply", not "prompt too large". | T; Q | open |
-| P1.3 | Region edit checks itself each round: a no-op block or code outside blocks, a syntax/type error in the changed files (the stack's own check, changed files only), NEED capped to the room left and files outside the task given as outlines; each goes back to the model in the next round. | T (made-up repo, scripted replies); Q; R 309a tasks 2 and 3 | open |
+| P1.3 | Region edit checks itself each round: a no-op block or code outside blocks, a syntax/type error in the changed files (the stack's own check, changed files only), NEED capped to the room left and files outside the task given as outlines; each goes back to the model in the next round. Also continues a cut reply. | T (made-up repo, scripted replies); Q; R 309a tasks 2 and 3 | built behind `agents.builder.region_checks`, **off**: 0 of 3 done, but tasks 2 and 3 now compile (section 9) |
 | P1.4 | Plan checks without a model: one criterion in one task per part; a soft dependency when a task's criteria use an endpoint the contract gives to another task. Logged as guard lines. | T; Q | open |
 | P1.5 | The test judge gets the task's contract part; a test that contradicts it (e.g. approve without a plan where the contract says 409) is sent back. | T (mock judge reply); Q | open |
 | P1.6 | The question to a person shows the assertion or error line, not the last output line. | T; Q | open |
@@ -326,6 +326,9 @@ Parked, last: the contest cleanup (rename or remove contest-only files and wordi
 | 25 Dec | `smoke 309a-p10 1` (P1.1 first try), 1 attempt | context_first, region edit (qwen) | no code written, wrongly marked partial | 5.1K, 1 call | the model asked for the schema and helpers with empty blocks; led to signatures for backend tasks and "nothing applied is no edit" |
 | 25 Dec | `smoke 309a-p10 1`, `2`, `3` (P1.1), 1 attempt each | context_first, region edit (qwen) | 0 of 3: build failed (32/34 tests); no code written; build failed (9/10) | 19.2K, 3 calls | replies of 1 and 3 ended exactly at the 2,000-token limit |
 | 25 Dec | `smoke 309a-p10 1`, `2` (comparison), 1 attempt each | old builder (qwen; fixer gpt-oss-20b) | 0 of 2: build failed (32/34); build failed (32/33) | 24.5K, 4 calls | id type mix-ups in both, with the corrected contract |
+| 25 Dec | `smoke 309a-p10 1`, `2`, `3` (P1.3 first version) | context_first + region_checks (qwen, gpt-oss-120b) | 0 of 3: no code kept; build failed; build failed (9/10) | 77.0K, 15 calls | errors not sent, page sliced after the new file, 3 rounds too few: all fixed |
+| 25 Dec | the same (P1.3 second version) | the same | 0 of 3: no code kept; "done" 33/33 but hollow (see below); partial, compiles (9/10) | 52.6K, 10 calls | led to the data types sent with the errors, and more room after a cut first block |
+| 25 Dec | the same (P1.3 final) | the same | 0 of 3: task 1 broke the app, reverted; task 2 compiles, its test fails; task 3 partial, compiles (9/10) | 88.4K, 18 calls | task 2 was reported "done": a fault of `smoke`, fixed |
 
 **Baseline (P0.2): 0 of 3 tasks done, 32.3K tokens, 5 calls, one attempt each.** P3.6 compares with this: same
 command, same tasks. Logs of tasks 2 and 3: `runs/r-20261223-103026-309a-smoke-2-125622` and `...-smoke-3-125805`
@@ -356,7 +359,24 @@ builder (0 of 3 each), so it stays off.
 4. Groq refused three requests on an output limit for qwen (1,000 output tokens a minute), which `guards.py` does not
    know: it was read as a limit on the whole request.
 
+**What the P1.3 checks showed (one attempt per task):** no task is done, so both settings stay off. Compile errors are no
+longer what stops tasks 2 and 3; the tokens against one old attempt: task 1 about 6x (two
+tries), task 2 1.6x, task 3 2x.
+1. A pass can be hollow: told only which names were wrong, the model deleted the revenue and the safety check, and the
+   test (an empty voyage, revenue 0) passed. The errors now come with the data types they name and "never remove".
+   The reviewer did object, but findings do not block the last attempt.
+2. Task 2's test approves a voyage without a plan and expects 200; the code refuses with 409. That is the
+   contradiction P1.5 is for. The code also joins one table twice, which no test runs.
+3. Task 3's one failing test looks wrong itself: its voyage lacks most fields, and it uses `toContain` with a
+   pattern, which can never match. The test doctor tried and its correction was rejected.
+4. Task 1 is too large for one model of this size: two endpoints and a planner. qwen's replies were cut twice, then
+   gpt-oss-120b broke the route file. The last round is not checked, so the gate got a file that does not compile.
+5. Groq's output limit is still read as a limit on the whole request: that model and key is then left out (P1.2).
+6. `smoke` ignored the rebuilt task's own failing test when the saved run listed it as known failing (task 2). Fixed;
+   no earlier row changes, because those attempts failed for other reasons too.
+
 Proposed, not agreed yet:
-- P1.3 also continues a cut reply (1). P1.2 also learns the output limit as its own kind (4).
+- A major review finding about a missing criterion also blocks on the last attempt (P1.3 checks, 1).
+- P1.2 also learns the output limit as its own kind (4).
 - The data model also lists the tables the task's files import (3).
 - P1.6 also gives the fixer the lines around each error (finding 4).

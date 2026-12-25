@@ -442,6 +442,12 @@ def _gate(sup, role: str, pdir: Path, prof: dict, updatable: tuple[str, ...] = (
     return ok, info, tests
 
 
+def _compile_errors(pdir: Path, prof: dict) -> str:
+    """The output of the project's own compile check when it fails: its type check, else its build."""
+    res = run_step(pdir, prof, "typecheck" if prof.get("typecheck") else "build")
+    return "" if res.ok else res.output
+
+
 LINT_LOC = [re.compile(r"^(?P<file>[^\s:][^:\n]*?):(?P<line>\d+):\d+", re.M),         # ruff, eslint unix, tsc
             re.compile(r"^(?P<file>[^\s(][^(\n]*?)\((?P<line>\d+),\d+\)", re.M)]         # tsc / msbuild style
 ESLINT_FILE = re.compile(r"^(?P<file>\S.*\.(?:[cm]?[jt]sx?|vue))\s*$", re.M)
@@ -1190,7 +1196,8 @@ def build_one(sup, ws: Path, task: st.Task, stack: str, guard: Guard, retry_test
         ran, out = builder_mod.build_task(pdir, task.model_dump(), criteria, conv_call, feedback, files,
                                           log=log, attempt=attempt, existing_repo=sup.existing_repo,
                                           read_files=read, timeout=min(600.0, spare - _GATE_S),
-                                          avoid_model=avoid, prefer_model=prefer)
+                                          avoid_model=avoid, prefer_model=prefer,
+                                          check=lambda: _compile_errors(pdir, prof))
         for f in task.files:                # a new file Aider created but the model left empty is no edit
             if (pdir / f).is_file() and (pdir / f).stat().st_size == 0 and f not in test_files:
                 (pdir / f).unlink()

@@ -221,7 +221,8 @@ def run_aider(cmd: list[str], cwd: Path, aider_env: dict, timeout: float = 600,
 def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: str, feedback: str | None,
                files: list[str], *, log: EventLog, attempt: int, existing_repo: bool = False,
                read_files: list[str] | None = None, timeout: float = 600.0,
-               avoid_model: str | None = None, prefer_model: str | None = None) -> tuple[bool, str]:
+               avoid_model: str | None = None, prefer_model: str | None = None,
+               check=None) -> tuple[bool, str]:
     """read_files: reference docs Aider may read but not edit (e.g. the project's own pattern files)."""
     """Returns (ran_ok, output). ran_ok=False means Aider itself failed on every model (not a test failure)."""
     if mock_llm():
@@ -255,7 +256,7 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
                           "the files to edit do not fit Aider's request beside the task's contract, tests and data "
                           f"(~{smallest} tokens): edited by region, whole where the smaller request holds them")
             return region_edit.run(part_dir, task, criteria, conventions, feedback, files, usable, log=log,
-                                   attempt=attempt)
+                                   attempt=attempt, check=check, ends=time.monotonic() + timeout)
         big = sorted([f for f in files if (part_dir / f).is_file()], key=lambda f: -(part_dir / f).stat().st_size)[:2]
         why = (f"NO_MODEL_FITS: no model's request limit takes this task's required prompt (~{smallest} tokens with "
                f"the reply reserved); the largest files in it: "

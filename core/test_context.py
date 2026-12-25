@@ -8,11 +8,13 @@ doctor then "corrected" one to a route that does not exist. Everything here is r
 - route_index(pdir)            every route the code defines ("POST /voyages  (src/routes/voyages.ts)") + prefixes
 - tests_by_content(pdir, ...)  the project's tests that talk about the same things as the task
 - seed_summary(pdir)           the start of the seed data file
+- data_model(pdir, text)       the tables and data types the code declares, with field types
 - fit_code(text, room)         a long file as its head plus an outline of the rest, never a blind cut
 """
 from __future__ import annotations
 
 import re
+from collections import Counter
 from pathlib import Path
 
 SOURCE_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".py", ".java", ".kt", ".go", ".cs")
@@ -88,6 +90,51 @@ def route_index(pdir: Path, first: list[str] | None = None, limit: int = 2400) -
     return "\n".join(out)
 
 
+TABLE_RX = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[\"`\[]?\w+[\"`\]]?\.)?[\"`\[]?(\w+)[\"`\]]?\s*"
+                      r"\((.*?)\)\s*(?:;|[\"'`]|\Z)", re.I | re.S)
+COLUMN_RX = re.compile(r"\s*(?!(?:CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|KEY|INDEX|EXCLUDE)\b)[\"`\[]?(\w+)[\"`\]]?"
+                       r"\s+(\w+(?:\([\d, ]+\))?)", re.I)
+
+
+def data_model(pdir: Path, text: str, limit: int = 2400) -> str:
+    """The tables and data types the code declares, one per line with the type of each field
+    ("src/db/schema.ts: invoices { id serial, customerId text }"): those `text` mentions, most mentioned first, or all
+    when it mentions none; cut at a whole line. From typed declarations (an ORM schema, interfaces, Python models),
+    then CREATE TABLE for tables those do not name. "" when the project declares none.
+    shortcut: Java, Go, C# and Prisma types come from SQL only, and a column added by a later ALTER TABLE is missed;
+    add them here when such a project runs."""
+    from core import repo
+    # "InvoiceLines" -> invoice, line; "category" and "categories" are one word
+    words = lambda s: [re.sub(r"(ies|y|s)$", "", w.lower()) for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+", s)]
+    pdir, said = Path(pdir), Counter(words(text))
+    found: dict[str, tuple[float, str]] = {}
+
+    def add(rel: str, name: str, fields: str, parent: str = "") -> None:
+        # scored by the average over the name's words: a table comes before longer names that contain its word.
+        # invoiceLines and invoice_lines are one table
+        ws = words(name)
+        found.setdefault(name.replace("_", "").lower(),
+                         (sum(said[w] for w in ws) / max(1, len(ws)), f"{rel}: {name}{parent} {{ {fields} }}"))
+    sources = [r for r in _sources(pdir) if not SEED_RX.search(r)]      # a seed script's helper types are not the app's
+    for rel in sources:
+        for ln in repo.outline(pdir, rel, 100_000).splitlines():
+            m = re.match(r"(?:const|let|class|interface|type)\s+(\w+)(\([^)]*\)| extends [\w, ]+)?.*? \{ (.*) \}$", ln)
+            if m and " " in m.group(3).replace(", ", ","):          # at least one field has a type
+                add(rel, m.group(1), m.group(3), (m.group(2) or "").rstrip())
+    for rel in [*sources, *(r for r in repo.walk(pdir, max_depth=7) if r.endswith(".sql"))]:
+        for name, body in TABLE_RX.findall(_read(pdir / rel)):
+            cols = re.split(r",(?![^()]*\))", re.sub(r"--[^\n]*", "", body))
+            add(rel, name, ", ".join(f"{m.group(1)} {m.group(2)}" for c in cols if (m := COLUMN_RX.match(c))))
+    ranked = sorted(found.values(), key=lambda x: -x[0])
+    out, room = [], limit
+    for _, ln in [x for x in ranked if x[0]] or ranked:
+        if out and len(ln) > room:
+            break
+        out.append(ln[:room])
+        room -= len(ln) + 1
+    return "\n".join(out)
+
+
 def keywords(task_files: list[str], title: str) -> set[str]:
     words = {Path(f).stem.lower().split(".")[0] for f in task_files}
     words |= {w.lower() for w in re.findall(r"[A-Za-z]{5,}", title or "")}
@@ -130,11 +177,14 @@ def tests_by_content(pdir: Path, task_files: list[str], title: str, skip: set[st
     return "\n\n".join(out)
 
 
+SEED_RX = re.compile(r"(^|/)(seed|seeds|fixtures?)(\.|/|_)", re.I)
+
+
 def seed_summary(pdir: Path, limit: int = 1200) -> str:
     """The start of the project's seed data (what exists before any test runs)."""
     from core.repo import walk
     pdir = Path(pdir)
-    cands = [r for r in walk(pdir, max_depth=6) if re.search(r"(^|/)(seed|seeds|fixtures?)(\.|/|_)", r, re.I)
+    cands = [r for r in walk(pdir, max_depth=6) if SEED_RX.search(r)
              and r.endswith(SOURCE_EXT + (".sql", ".json")) and "node_modules" not in r and not TESTISH.search(r)]
     if not cands:
         return ""

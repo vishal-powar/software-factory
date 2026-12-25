@@ -15,7 +15,7 @@ exactly one verdict from this list:
   only "exists" / a type / >= 0 where the criterion states a result, an optimise criterion without a hand-solvable
   case whose best answer is asserted).
 - unclear: you cannot tell from what is given.
-Evidence is ONE short line pointing at the test line and the fact that decides (e.g. "POST /vessels/:id/voyages:
+Evidence is ONE short line pointing at the test line and the fact that decides (e.g. "POST /customers/:id/invoices:
 routes only define GET there"). No style remarks.
 
 Reply with ONE JSON object and nothing else:

@@ -678,6 +678,27 @@ DECL_RX = re.compile(r"^(export\s+)?(default\s+)?(async\s+)?(const|let|function|
                      r"|^@(app|router)\.")
 
 
+# A field and its type. In an object: id: serial("id"), name: z.string(). In a TypeScript interface, type or class:
+# id: number. In a Python class: id: int, id: Mapped[int], id = Column(Integer), name = models.CharField(...)
+_FIELD = re.compile(r"\s+(\w+)\s*(?::\s*(?:z\.)?(\w+)\s*\(|[:(])")
+_TS_FIELD = re.compile(r"\s+(?:(?:readonly|public|private|protected)\s+)*(\w+)\??\s*:\s*([^;={]*)")
+_PY_FIELD = re.compile(r"(?: {4}|\t)(\w+)\s*(?::\s*([^=#]+)|=\s*(?:\w+\.)*(?:Column\(\s*(?:[\"']\w+[\"']\s*,\s*)?"
+                       r"(?:\w+\.)*)?(\w+)\s*[(,)])")
+
+
+def _field(line: str, head: str, py: bool) -> str:
+    """ "id serial" when the line declares a field of `head` with its type, "id" without one, "" when it is no field."""
+    if py:
+        m = _PY_FIELD.match(line) if head.startswith("class ") else None
+    else:
+        m = (head.startswith(("interface ", "type ", "class ")) and _TS_FIELD.match(line)) or _FIELD.match(line)
+    if not m:
+        return ""
+    kind = next((g for g in m.groups()[1:] if g), "").strip().rstrip(",")
+    kind = re.sub(r"^Mapped\[(.*)\]$", r"\1", kind)
+    return f"{m.group(1)} {kind[:40]}".strip()
+
+
 def outline(pdir: Path, rel: str, max_chars: int = 6000) -> str:
     """A big file in a few lines: its declarations, with the keys of each object it declares on one line
     ("users: id, email, name, role, ..."), routes it registers, functions it exports. For a file the model asked for
@@ -686,7 +707,7 @@ def outline(pdir: Path, rel: str, max_chars: int = 6000) -> str:
         lines = (pdir / rel).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return ""
-    out, keys, head, depth = [], [], None, 0
+    out, keys, head, depth, py = [], [], None, 0, rel.endswith(".py")
     route = re.compile(r"\b(app|router|fastify|server)\.(get|post|put|patch|delete)\(\s*[\"'`]([^\"'`]+)")
     for line in lines:
         if (m := route.search(line)):                     # a route at any depth: METHOD /path
@@ -697,9 +718,8 @@ def outline(pdir: Path, rel: str, max_chars: int = 6000) -> str:
             head, keys = line.strip().rstrip("{(").strip(), []
             head = re.sub(r"^export\s+", "", head)
             out.append(head if len(head) <= 70 else head[:67] + "...")
-        elif head and depth == 1 and (m := re.match(r"\s+(\w+)\s*(?::\s*(?:z\.)?(\w+)\s*\(|[:(])", line)):
-            # "voyageId: integer(...)" -> "voyageId integer": the column's type, not only its name (rerun ebdf)
-            keys.append(m.group(1) + (" " + m.group(2) if m.group(2) else ""))
+        elif head and (depth == 1 or py) and (f := _field(line, head, py)):
+            keys.append(f)              # with its type, not only its name (rerun ebdf)
         depth = max(0, depth + line.count("{") - line.count("}"))
     if head and keys:
         out[-1] += " { " + ", ".join(keys) + " }"

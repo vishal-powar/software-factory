@@ -38,6 +38,9 @@ def make(sup) -> dict:
             "plan": json.dumps([{"id": t.id, "part": t.part, "title": t.title, "criteria": t.criteria,
                                  "files": t.files} for t in sup.state.tasks], indent=1),
             "criteria": "\n".join(f"- {c['id']}: {c['text']}" for c in reqs.get("criteria", [])),
+            # the types of ids and fields: without them the contract said string for integer ids (rerun 309a)
+            "data": tc.data_model(pdir, " ".join([" ".join([t.title, *t.files]) for t in sup.state.tasks]
+                                                 + [c["text"] for c in reqs.get("criteria", [])])) or "(none found)",
             "context": sup.repo_context()[:3000] or "(none)"}, log=sup.log, phase="plan")
     except Exception as e:  # noqa: BLE001 - optional step
         sup.log.emit("notice", phase="plan", what=f"API contract skipped: {e}"[:300])

@@ -271,6 +271,7 @@ optional lane, not the foundation.
 
 | ID | Task | Done when | Status |
 | --- | --- | --- | --- |
+| P1.0 | The API contract takes its types from the project: the contract step gets the data model the code declares (`core/test_context.py: data_model`: ORM schemas, TypeScript interfaces, Python models, `CREATE TABLE`; P1.1 reuses it), a request carries what the person picked, and no prompt uses the contest repo as its example. Added 25 Dec after the P0.2 baseline. | T; Q; R: the 309a contract from three models | done: ids right in 17 of 17 replies |
 | P1.1 | Required context first: the task's contract part, the failure details (on a retry), the task's test lines (its `it(...)` blocks) and the data outline of the tables it touches become required; the files to edit go in whole only if they fit after that, otherwise the region edit. | T at 4K/8K/32K: the failure and tests are never left out while a file is sent whole; Q; R 309a task 1 | open |
 | P1.2 | No "stuck" on a size dead end: when every model is ruled out by size within an attempt, fall back to the region edit in the same attempt. A reply with reasoning but no answer is "thinking used the reply", not "prompt too large". | T; Q | open |
 | P1.3 | Region edit checks itself each round: a no-op block or code outside blocks, a syntax/type error in the changed files (the stack's own check, changed files only), NEED capped to the room left and files outside the task given as outlines; each goes back to the model in the next round. | T (made-up repo, scripted replies); Q; R 309a tasks 2 and 3 | open |
@@ -320,6 +321,8 @@ Parked, last: the contest cleanup (rename or remove contest-only files and wordi
 | 25 Dec | `smoke 309a 1` (P0.1 check, P0.2), 1 attempt | Aider, Groq free (qwen) | stuck: lint/build failed, 32/34 tests | 7.8K, 1 call | schema, tests, playbook left out of the prompt again; same cause as section 7 |
 | 25 Dec | `smoke 309a 2` (P0.2), 1 attempt | Aider, Groq free (qwen; fixer gpt-oss-20b) | stuck: build failed on one type error, 32/33 tests, none failing | 17.0K, 3 calls | a numeric id passed to a new function written for a string; the first reply (8.8K) was cut at its limit; the fixer's advice was wrong |
 | 25 Dec | `smoke 309a 3` (P0.2), 1 attempt | Aider, Groq free (qwen) | stuck: build failed, 9/10 tests | 7.5K, 1 call | called `api.post`, which the project's API client does not have (it was never shown); order ids typed as strings, as the contract says |
+| 25 Dec | P1.0: the 309a contract asked again, 17 calls | gpt-oss-120b, qwen, gpt-oss-20b, Groq free | id types right in 17 of 17 (before: all text); the chosen orders are in the request in 12 of 12 with the new rule, 4 of 5 without it | 67.6K | order and voyage ids number, tank ids string, as in the database |
+| 25 Dec | `smoke 309a-p10 3` (P1.0), 1 attempt | Aider, Groq free (qwen) | stuck: build failed, 9/10 tests; build errors 6 -> 1, none about ids | 7.3K, 1 call | the same contract and tests as the baseline, only the id types corrected; the error left is a wrong import from the API client, which the builder is never shown (finding 3) |
 
 **Baseline (P0.2): 0 of 3 tasks done, 32.3K tokens, 5 calls, one attempt each.** P3.6 compares with this: same
 command, same tasks. Logs of tasks 2 and 3: `runs/r-20261223-103026-309a-smoke-2-125622` and `...-smoke-3-125805`
@@ -332,12 +335,13 @@ What the baseline showed:
    contract model gets routes, plan, criteria and file names, never the data model, and the example in
    `llm/prompts/contract.md` is this very feature with `orderIds: string[]`: the reply repeats it. P1.1 alone does not
    fix this: the builder would get the right types next to a contract that says "use exactly these fields".
+   Fixed by P1.0. A saved run keeps its old contract: for the checks from P1.1 on use
+   `runs/r-20261223-103026-309a-p10`, a copy of 309a with only the id types of its contract corrected.
 3. A frontend task is not shown what its files import (API client, types), so it guesses their shape.
 4. The fixer gets the first 2,500 characters of each changed file, not the lines around the error: for task 2 it
    advised on a line it could not see.
 
 Proposed, not agreed yet:
-- P1.0, before P1.1: the contract step gets the data outline of the tables the plan touches, and the examples in
-  `contract.md` and `test_review.md` become neutral ones (not the contest repo's).
-- P1.1 also requires the signatures of the project files a frontend task's files import (finding 3).
+- P1.1 also requires the signatures of the project files a frontend task's files import (finding 3): after P1.0 this
+  is the only build error left in task 3.
 - P1.6 also gives the fixer the lines around each error (finding 4).

@@ -16,7 +16,7 @@ Rules:
 - "files": the files the task will most likely create or change, relative to that part's folder. In an existing
   codebase list the EXISTING files the change must edit too (where routes or pages are registered, the schema when
   it stores new data), not only the new files. Put new endpoints, components and logic in NEW files and only hook
-  them up in the existing file where they belong (a new routes/autoPlan.ts registered in app.ts; a new AutoPlanTab
+  them up in the existing file where they belong (a new routes/reminders.ts registered in app.ts; a new RemindersTab
   component added as a tab in the existing detail page when the criteria say "a tab on the detail page"), instead of
   writing them into a large existing file: the builder must send every file it edits whole, and its request limit is
   small. The hookup goes where the criteria say the feature appears, even when that file is large; never invent a

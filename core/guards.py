@@ -117,17 +117,28 @@ def wait_needed(model: str, estimate: int, tpm: int | None) -> float:
     return 60.0
 
 
-def order_by_room(chain: list[str], estimate: int) -> list[str]:
+def order_by_room(chain: list[str], estimate: int | dict[str, int]) -> list[str]:
     """Models that can take the call NOW first (chain order kept among them), then the soonest free ones.
     Groq's free tier gives each model its own 8K tokens a minute: switching model beats waiting
-    (rehearsal 11 Dec: waits of 45 s and Aider 429s while another model was idle)."""
+    (rehearsal 11 Dec: waits of 45 s and Aider 429s while another model was idle).
+    estimate: the call's tokens, or each model's own when their prompts differ."""
+    size = estimate if isinstance(estimate, dict) else dict.fromkeys(chain, estimate)
     # Only models with a tokens-per-minute limit swap places. A model without one (e.g. a slow shared endpoint
     # listed last as a fallback) always "has room" and jumped ahead of Groq right after every Groq call
     # (practice run 7d88: 4-10 minutes on it instead of a 45 s wait): it keeps its place in the chain.
     limited = [i for i, e in enumerate(chain) if tpm_of(e)]
-    scored = [(wait_needed(chain[i], estimate, tpm_of(chain[i])), i, chain[i]) for i in limited]
+    scored = [(wait_needed(chain[i], size[chain[i]], tpm_of(chain[i])), i, chain[i]) for i in limited]
     ordered = iter(e for _, _, e in sorted(scored, key=lambda x: (x[0] > 0, x[0], x[1])))
     return [next(ordered) if i in limited else e for i, e in enumerate(chain)]
+
+
+def fullest_first(chain: list[str], missing: dict[str, tuple], sizes: dict[str, int]) -> list[str]:
+    """`chain` (as order_by_room left it) with the most complete prompt first; equal ones keep their order.
+    missing: what each model's prompt leaves out, most important first (builder.plan_prompt), compared in that order.
+    A model that has no room this minute is not put before a free one for its fuller prompt."""
+    busy = {e for e in chain if wait_needed(e, sizes[e], tpm_of(e))}
+    best_free = min((missing[e] for e in chain if e not in busy), default=())
+    return sorted(chain, key=lambda e: max(missing[e], best_free) if e in busy else missing[e])
 
 
 # ---------------------------------------------------------------- slow or hanging models

@@ -46,8 +46,8 @@ first, builds with Aider, checks every task with gates, and pushes each green ta
 ## Checks
 
 ```
-python -m pytest -q -m "not slow"                     # quick lane, ~2 min: after each change (280 tests)
-python -m pytest -q                                   # full suite, ~17 min: once before a push (292 on 23 Dec: 290 pass, 2 skipped)
+python -m pytest -q -m "not slow"                     # quick lane, ~2 min: after each change (401 tests)
+python -m pytest -q                                   # full suite, ~17 min: once before a push (412 on 25 Dec: 410 pass, 2 skipped)
 FACTORY_MOCK_LLM=1 python factory.py practice --mock  # 7/7 PASS: once before a push
 ```
 
@@ -131,6 +131,8 @@ Added on 22 Dec (handoff.md issues 1-4 and next steps):
 
 23-25 Dec:
 - Plan phase logs each task's size (FITS / REGION / NO FIT); quick test lane (`-m "not slow"`).
+- Phase 1 of the plan is built (25 Dec). Off by default until a real run shows they help, all under `agents.builder`:
+  `context_first`, `region_checks`, `fullest_first`. The other parts are on. Results: `handoff.md` section 9.
 - Rerun 309a (23 Dec, Groq free): every request fit, tasks failed on what the prompts left out (schema, tests,
   failure), a size dead end ended in "stuck", region edits were unchecked, plan/test contradictions
   (`handoff.md` section 7). Keys from more accounts add volume, never a bigger request.

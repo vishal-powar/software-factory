@@ -278,7 +278,7 @@ optional lane, not the foundation.
 | P1.4 | Plan checks without a model: one criterion in one task per part; a soft dependency when a task's criteria use an endpoint the contract gives to another task. Logged as guard lines. | T; Q | done, on by default (`core/sizing.py: one_task_each, soft_deps`): both 309a contradictions are found in its saved plan (section 9) |
 | P1.5 | The test judge gets the task's contract part; a test that contradicts it (e.g. approve without a plan where the contract says 409) is sent back. | T (mock judge reply); Q | done, on with `quality.test_review: ai`: a 409 the test runs into is found 4 of 4 times, no false alarm in 10 (section 9) |
 | P1.6 | The question to a person shows the assertion or error line, not the last output line. | T; Q | done (`tools/junit.py: key_error`; section 9) |
-| P1.7 | Most complete prompt first: among models that can take a call, the one that gets the fullest prompt goes first (builder and gateway); chain order breaks ties. Groq keeps the calls it can take whole, a bigger model gets the ones Groq could take only trimmed. | T; Q; F; then a Run | open |
+| P1.7 | Most complete prompt first: among models that can take a call, the one that gets the fullest prompt goes first (builder and gateway); chain order breaks ties. Groq keeps the calls it can take whole, a bigger model gets the ones Groq could take only trimmed. | T; Q; F; then a Run | built behind `agents.builder.fullest_first`, **off**: needs a run with a bigger model (P0.3) to compare (section 9) |
 
 ### Phase 2: ideas from the team's AI-SDLC kit (in the plan and test steps)
 
@@ -429,6 +429,18 @@ fit. Real `tsc` on four typical errors in the 309a workspace (5.7K characters): 
 one 4 of 4, and 2 of 4 within the 900 characters a small model's prompt always gets. The steps' own output keeps 20,000
 characters instead of 4,000, so the region edit's checks and the "only lines we added" lint filter see more errors too.
 Not checked: whether a build succeeds more often (needs a run). Test and install output is still cut from the end.
+
+**What the P1.7 check showed (25 Dec, first attempt of the 10 saved tasks of 309a and ebdf; no model called; the bigger
+model is a made-up one of 128K, last in the chain):**
+1. With today's Groq chain the first model is the same in every case, on or off: the setting costs nothing there.
+2. With the bigger model added, Groq keeps the 5 tasks it can take whole and the bigger model gets the 5 that Groq would
+   have trimmed (2 to 4 parts left out). With the chain's order alone, Groq builds all 10.
+3. With `context_first` on, Groq keeps 1 of 10: 5 fit only the bigger model, 4 more would lose one part on Groq. A free
+   bigger model with few requests a day may run out then; the chain goes on with Groq.
+4. The gateway needs no change: its requests have one size, so a model either takes the whole request or is skipped.
+5. Fixed on the way, always on: each model's room this minute is judged by its own prompt. The largest prompt counted for
+   all, so one bigger model in the chain would have made every used Groq key look busy.
+6. End of phase 1: quick lane 399 passed, 2 skipped; the 11 slow tests passed; `practice --mock` 7/7.
 
 Proposed, not agreed yet:
 - A major review finding about a missing criterion also blocks on the last attempt (P1.3 checks, 1).

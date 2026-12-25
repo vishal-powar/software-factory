@@ -244,8 +244,16 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
     # (fixed shrink levels tuned on one repo and one model left a 9.5 KB page with no way in: rerun ebdf, 14 Dec)
     plans = {e: plan_prompt(part_dir, task, criteria, conventions, feedback, files, read_files, e, spec, base_map)
              for e in usable}
-    chain = [e for e in guards.demote_slow(guards.order_by_room(usable, max(
-        (p["size"] for p in plans.values() if p), default=0))) if plans[e]]
+    sizes = {e: p["size"] for e, p in plans.items() if p}
+    chain = guards.order_by_room(list(sizes), sizes)
+    if spec.get("fullest_first") and chain:
+        fullest = guards.fullest_first(chain, {e: plans[e]["missing"] for e in chain}, sizes)
+        if fullest[0] != chain[0]:
+            log.emit("guard", phase="build", task=task["id"], guard="fullest prompt first",
+                     what=f"{fullest[0]} before {chain[0]}, whose prompt would leave out: "
+                          + (", ".join(plans[chain[0]]["left_out"]) or "parts of the required context"))
+        chain = fullest
+    chain = guards.demote_slow(chain)
 
     def without_aider(ends: float, all_ruled_out: bool = True) -> tuple[bool, str] | None:
         """The region edit, for files no request holds whole; else NO_MODEL_FITS (None when a model could still fit)."""
@@ -565,12 +573,15 @@ def plan_prompt(part_dir: Path, task: dict, criteria: list[dict], conventions, f
     steps += [("longer failure details", {"fb": n}) for n in (1800, 3500)] if feedback else []
     steps += [(f, {"reads": [f]}) for f in reads if f not in (latest, pattern)]
     steps += [("repo map", {"map": m}) for m in [base_map] + [m for m in MAPS if m < base_map] if m > 0]
-    left_out = []
+    left_out, missing = [], []
     for name, add in steps:
         if "map" in add and p["map"]:
             continue                                # a larger map already fitted
         trial = {k: (v + add[k] if isinstance(v, list) and k in add else add.get(k, v)) for k, v in p.items()}
-        if ok(trial, margin):
+        fitted = ok(trial, margin)
+        if "map" not in add:
+            missing.append(not fitted)
+        if fitted:
             p = trial
         elif name not in left_out:
             left_out.append(name)
@@ -579,6 +590,9 @@ def plan_prompt(part_dir: Path, task: dict, criteria: list[dict], conventions, f
     tokens, msg, chat = size(p)
     return {"msg": msg, "files": chat, "read": p["reads"], "map": p["map"], "size": tokens, "left_out": left_out,
             "reply": r,
+            # to compare models: is required context cut, then each optional part by priority, then the repo map
+            "missing": (any(t != dict(_sections(conventions))[n] for n, t in secs), *missing,
+                        any("map" in add for _, add in steps) and not p["map"]),
             "room_left": guards.room(entry, r) - (tokens - r)}
 
 

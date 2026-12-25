@@ -47,6 +47,8 @@ builder:
                             # what is left, by region when they do not fit whole (handoff.md P1.1)
   region_checks: false      # true: a region edit checks its own reply each round (cut off, nothing changed, search text not
                             # found, compile errors in the task's files) and sends it back to the model (handoff.md P1.3)
+  fullest_first: false      # true: the model whose request holds the most complete prompt builds first, the chain's
+                            # order breaks ties; matters with models of different limits (handoff.md P1.7)
 
 fixer:                      # compile/lint-only failures: error lines + changed files -> one instruction
   prompt: fixer.md

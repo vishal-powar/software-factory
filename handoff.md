@@ -273,7 +273,7 @@ optional lane, not the foundation.
 | --- | --- | --- | --- |
 | P1.0 | The API contract takes its types from the project: the contract step gets the data model the code declares (`core/test_context.py: data_model`: ORM schemas, TypeScript interfaces, Python models, `CREATE TABLE`; P1.1 reuses it), a request carries what the person picked, and no prompt uses the contest repo as its example. Added 25 Dec after the P0.2 baseline. | T; Q; R: the 309a contract from three models | done: ids right in 17 of 17 replies |
 | P1.1 | Required context first: the task's contract part, the failure details (on a retry), the task's test lines (its `it(...)` blocks) and the data outline of the tables it touches become required, and the signatures of the project files the task's files import (agreed for frontend tasks; extended to backend after a check, section 9); the files to edit go in whole only if they fit after that, otherwise the region edit. | T at 4K/8K/32K: the failure and tests are never left out while a file is sent whole; Q; R 309a task 1 | built behind `agents.builder.context_first`, **off**: 0 of 3, as the old builder; compare again after P1.3 |
-| P1.2 | No "stuck" on a size dead end: when every model is ruled out by size within an attempt, fall back to the region edit in the same attempt. A reply with reasoning but no answer is "thinking used the reply", not "prompt too large". | T; Q | open |
+| P1.2 | No "stuck" on a size dead end: when every model is ruled out by size within an attempt, fall back to the region edit in the same attempt. A reply with reasoning but no answer is "thinking used the reply", not "prompt too large". | T; Q | done, on by default: a size limit met in an attempt leads to the region edit; Groq's output limit is its own kind (section 9) |
 | P1.3 | Region edit checks itself each round: a no-op block or code outside blocks, a syntax/type error in the changed files (the stack's own check, changed files only), NEED capped to the room left and files outside the task given as outlines; each goes back to the model in the next round. Also continues a cut reply. | T (made-up repo, scripted replies); Q; R 309a tasks 2 and 3 | built behind `agents.builder.region_checks`, **off**: 0 of 3 done, but tasks 2 and 3 now compile (section 9) |
 | P1.4 | Plan checks without a model: one criterion in one task per part; a soft dependency when a task's criteria use an endpoint the contract gives to another task. Logged as guard lines. | T; Q | open |
 | P1.5 | The test judge gets the task's contract part; a test that contradicts it (e.g. approve without a plan where the contract says 409) is sent back. | T (mock judge reply); Q | done, on with `quality.test_review: ai`: a 409 the test runs into is found 4 of 4 times, no false alarm in 10 (section 9) |
@@ -391,8 +391,21 @@ tries), task 2 1.6x, task 3 2x.
 5. Not checked: a whole task from writing its tests to the build. `smoke` reuses the saved tests, so 309a's saved bad
    tests stay as they are there.
 
+**What the P1.2 checks showed (25 Dec, real Groq):**
+1. Groq's output limit does not hold steadily: in the 309a runs qwen replies of over 1,000 tokens passed 26 times and
+   were refused 7 times under "Limit 1000". It says nothing about the prompt, so that model and key now go last in the
+   chain for a minute and no size is learned. In four long replies in a row Groq refused one this way ("Requested
+   1890"); the next key answered, both keys kept their full room, and the refused key had answered a call before it.
+2. A reply that was all thinking (gpt-oss-20b given 60 tokens) is no answer now: the gateway goes to the next model with
+   1.5x the reply. 60, 90 and 135 tokens were all too few for that question, and the error says so.
+3. `smoke 309a-p10 1 --attempts 2` (both new builder settings off, 6 calls, 30.3K tokens): the dead end came up by
+   itself. In attempt 2 gpt-oss-120b's reply was cut, its reply room grew, no model could take the prompt, and the
+   region edit took over in the same attempt (309a ended "stuck" there). The task still failed: attempt 1 left 2 tests
+   failing, and the region edit's only block changed nothing (P1.3's checks, off here, are for that). Groq refused qwen
+   on its output limit twice in this run, and no size limit was learned from it.
+4. Not checked: these fixes together with `context_first` and `region_checks` on.
+
 Proposed, not agreed yet:
 - A major review finding about a missing criterion also blocks on the last attempt (P1.3 checks, 1).
-- P1.2 also learns the output limit as its own kind (4).
 - The data model also lists the tables the task's files import (3).
 - P1.6 also gives the fixer the lines around each error (finding 4).

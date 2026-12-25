@@ -246,7 +246,9 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
              for e in usable}
     chain = [e for e in guards.demote_slow(guards.order_by_room(usable, max(
         (p["size"] for p in plans.values() if p), default=0))) if plans[e]]
-    if not chain:
+
+    def without_aider(ends: float, all_ruled_out: bool = True) -> tuple[bool, str] | None:
+        """The region edit, for files no request holds whole; else NO_MODEL_FITS (None when a model could still fit)."""
         smallest = min(required_tokens(part_dir, task, criteria, conventions, files, e, spec) for e in usable)
         from agents import region_edit
         if region_edit.possible(part_dir, files):
@@ -256,7 +258,9 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
                           "the files to edit do not fit Aider's request beside the task's contract, tests and data "
                           f"(~{smallest} tokens): edited by region, whole where the smaller request holds them")
             return region_edit.run(part_dir, task, criteria, conventions, feedback, files, usable, log=log,
-                                   attempt=attempt, check=check, ends=time.monotonic() + timeout)
+                                   attempt=attempt, check=check, ends=ends)
+        if not all_ruled_out:
+            return None
         big = sorted([f for f in files if (part_dir / f).is_file()], key=lambda f: -(part_dir / f).stat().st_size)[:2]
         why = (f"NO_MODEL_FITS: no model's request limit takes this task's required prompt (~{smallest} tokens with "
                f"the reply reserved); the largest files in it: "
@@ -264,6 +268,9 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         log.emit("fallback", phase="build", task=task["id"], role="builder", skipped=",".join(usable) or "-",
                  reason=why)
         return False, why
+
+    if not chain:
+        return without_aider(time.monotonic() + timeout)
     if avoid_model and any(e.split(":", 1)[1] != avoid_model for e in chain):
         # the same failure twice with this model: another model goes first (another key of the same model would
         # only repeat it)
@@ -357,8 +364,9 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         if not applied and "hit a token limit" in out:      # cut short: the model gets more room to answer
             n = guards.note_reply_cut(entry, int(spec.get("max_output_tokens", 2500)))
             log.emit("guard", phase="build", task=task["id"], guard="reply cut",
-                     what=f"{entry}'s reply was cut at its limit; this model now gets {n} reply tokens and a "
-                          "smaller prompt")
+                     what=f"{entry}" + (" used its whole reply for thinking" if only_thinking(out) else
+                                        "'s reply was cut at its limit")
+                          + f"; this model now gets {n} reply tokens and a smaller prompt")
         if applied or (code == 0 and not api_error and not empty):
             LAST_MODEL[task["id"]] = entry.split(":", 1)[1]
             wanted = [f for f in asked_files(out, part_dir) if f not in files]
@@ -375,7 +383,18 @@ def build_task(part_dir: Path, task: dict, criteria: list[dict], conventions: st
         if i + 1 < len(chain):
             log.emit("fallback", phase="build", task=task["id"], role="builder", frm=entry, to=chain[i + 1],
                      reason=last[-300:], **({"fail_fast": True} if cut else {}))
+    # a limit or a bigger reply learned above can rule a model out by size: the smaller request, in this same attempt
+    # (rerun 309a task 1: every model was ruled out this way and the task ended "stuck")
+    ruled_out = [not plan_prompt(part_dir, task, criteria, conventions, feedback, files, read_files, e, spec, base_map)
+                 for e in chain]
+    if any(ruled_out) and ends - time.monotonic() >= 30:
+        return without_aider(ends, all(ruled_out)) or (False, last)
     return False, last
+
+
+def only_thinking(out: str) -> bool:
+    """Aider's report of a reply that reached its limit without one token of answer."""
+    return "token limit" in out and bool(re.search(r"Output tokens:\s*~?0\b", out))
 
 
 def _ignore_big(part_dir: Path, keep: list[str], room_left: float) -> list[str]:

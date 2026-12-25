@@ -138,7 +138,7 @@ _slow: dict[str, float] = {}             # model -> epoch seconds until which it
 
 def note_slow(entry: str, minutes: float = 15.0) -> None:
     import time
-    _slow[entry] = time.time() + minutes * 60
+    _slow[entry] = max(_slow.get(entry, 0), time.time() + minutes * 60)
 
 
 def demote_slow(chain: list[str]) -> list[str]:
@@ -186,6 +186,12 @@ def note_too_large(entry: str, output: str, estimate: int, reserved: int = 0) ->
     if not m:
         return False
     limit, requested = int(m.group(1)), int(m.group(2))
+    if re.search(r"OTPM|output tokens per minute", output[max(0, m.start() - 200):m.start()]):
+        # Groq's output limit says nothing about the prompt, and does not always hold: replies of 2,000 tokens passed
+        # 26 times and were refused 7 times under "Limit 1000" (309a runs). Taken for the size of a whole request, it
+        # left the model out for the rest of the run. Last in the chain for a minute instead.
+        note_slow(entry, 1)
+        return True
     _too_large[entry] = min(limit, _too_large.get(entry, limit))
     _too_large_kind[entry] = "input" if re.search(r"ITPM|input tokens per minute", output) else "total"
     # only the prompt is estimated; the reply asked for is exact. A total limit's "Requested" holds both, so the

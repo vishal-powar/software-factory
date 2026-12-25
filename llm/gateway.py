@@ -98,8 +98,10 @@ def call_model(chain: str, messages: list[dict], *, log: EventLog, agent: str,
     if not entries:
         raise AllModelsFailed(f"all models in chain '{chain}' failed: the request (~{est0} tokens) is larger than "
                               f"every model's per-request limit")
-    last_error = ""
+    last_error, more = "", 0         # more: the reply size to ask for after a model spent its whole reply on thinking
     for i, entry in enumerate(entries):
+        if more and _g.fits(entry, est0 - (max_tokens or 0) + more, more):
+            max_tokens, est0, more = more, est0 - (max_tokens or 0) + more, 0
         provider, model = _split(entry)
         base, key = _provider(provider)
         if provider == "ollama":
@@ -167,6 +169,11 @@ def call_model(chain: str, messages: list[dict], *, log: EventLog, agent: str,
                          latency_ms=int((time.monotonic() - t0) * 1000))
                 from core.trail import save_prompt
                 save_prompt(log, agent, task, entry, messages, text)
+                if max_tokens and not text.strip() and (usage.get("completion_tokens") or 0) >= max_tokens * 0.9:
+                    # an empty reply is no answer: the next model, with more room to think and still answer
+                    last_error = f"{entry}: thinking used the whole reply ({max_tokens} tokens), no answer"
+                    more = max_tokens * 3 // 2
+                    break
                 return text
             except httpx.TimeoutException as e:
                 # a hanging model: a second try would hang as long again; next model now, this one goes last

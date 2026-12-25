@@ -603,6 +603,7 @@ def _source_edits(ws: Path, since: str) -> list[str]:
 def _no_edit_feedback(out: str, previous: str | None) -> str:
     """Feedback after an attempt that changed no code: say why, ask for small edits, keep the last real failure."""
     why = ("it timed out" if "timed out" in out else
+           "thinking used the whole reply; think briefly, then answer" if builder_mod.only_thinking(out) else
            "the reply was cut off at the output token limit" if "token limit" in out else "it made no edit")
     note = (f"Your previous attempt changed no code ({why}). Reply with SHORT search/replace blocks: only the lines "
             "that change plus a line of context, one small block per change, never whole functions or files.")

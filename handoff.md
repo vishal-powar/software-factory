@@ -255,7 +255,7 @@ optional lane, not the foundation.
   - **T**: a new test for the change (mock model, made-up limits).
   - **Q**: quick lane `python -m pytest -q -m "not slow"` (~2 min), after every task.
   - **F**: full suite + `practice --mock` 7/7, at the end of each phase, before a push.
-  - **R**: one task of a saved run rebuilt with real models on a throwaway clone (P0.1), a few thousand tokens.
+  - **R**: one task of a saved run rebuilt with real models (`factory.py smoke`, P0.1), a few thousand tokens.
   - **Run**: a full rerun of the contest final, started by a person (Push = No, `C:\work\rerun-final`).
 - Push only when the person says so.
 
@@ -263,8 +263,8 @@ optional lane, not the foundation.
 
 | ID | Task | Done when | Status |
 | --- | --- | --- | --- |
-| P0.1 | `python factory.py smoke <run> <task> [--model M] [--mode M]`: rebuild one task of a saved run on a throwaway clone of its workspace (remote removed, push off), through the gate, print the result, tokens and diff. Replaces the scratch `smoke_task.py`. | T (mock model) + Q; R on 309a task 1 prints a result | done (`core/smoke.py`) |
-| P0.2 | Baseline: 309a tasks 1-3 with today's builder through `smoke`; record result, tokens, calls in section 9. | Table filled | open |
+| P0.1 | `python factory.py smoke <run> <task> [--model M] [--mode M]`: rebuild one task of a saved run on a throwaway clone of its workspace (remote removed, push off), through the gate, print the result, tokens and diff. Replaces the scratch `smoke_task.py`. | T (mock model) + Q; R on 309a task 1 prints a result | done (`core/smoke.py`); it borrows the run's own workspace on a side branch and restores it, no clone; `--mode` comes with P3.4 |
+| P0.2 | Baseline: 309a tasks 1-3 with today's builder through `smoke`; record result, tokens, calls in section 9. | Table filled | done: 0 of 3, 32.3K tokens |
 | P0.3 | Bigger-model rerun (person): add a key with a large request limit, `python factory.py models`, full rerun. Answers whether request size is the main issue. Record in section 9. | Run recorded | open (person) |
 
 ### Phase 1: the four fixes and routing (days)
@@ -317,4 +317,27 @@ Parked, last: the contest cleanup (rename or remove contest-only files and wordi
 | Date | Check | Builder / models | Result | Tokens | Notes |
 | --- | --- | --- | --- | --- | --- |
 | 23 Dec | Run 309a (tasks 1-3) | Aider, Groq free | 0 done, 1 partial, 1 stuck, 1 build error | 144K | section 7 |
-| 26 Dec | `smoke 309a 1` (P0.1 check), 1 attempt | Aider, Groq free (qwen) | stuck: lint/build failed, 32/34 tests | 7.8K | schema, tests, playbook left out of the prompt again; same cause as section 7 |
+| 25 Dec | `smoke 309a 1` (P0.1 check, P0.2), 1 attempt | Aider, Groq free (qwen) | stuck: lint/build failed, 32/34 tests | 7.8K, 1 call | schema, tests, playbook left out of the prompt again; same cause as section 7 |
+| 25 Dec | `smoke 309a 2` (P0.2), 1 attempt | Aider, Groq free (qwen; fixer gpt-oss-20b) | stuck: build failed on one type error, 32/33 tests, none failing | 17.0K, 3 calls | a numeric id passed to a new function written for a string; the first reply (8.8K) was cut at its limit; the fixer's advice was wrong |
+| 25 Dec | `smoke 309a 3` (P0.2), 1 attempt | Aider, Groq free (qwen) | stuck: build failed, 9/10 tests | 7.5K, 1 call | called `api.post`, which the project's API client does not have (it was never shown); order ids typed as strings, as the contract says |
+
+**Baseline (P0.2): 0 of 3 tasks done, 32.3K tokens, 5 calls, one attempt each.** P3.6 compares with this: same
+command, same tasks. Logs of tasks 2 and 3: `runs/r-20261223-103026-309a-smoke-2-125622` and `...-smoke-3-125805`
+(on the team's machine only).
+
+What the baseline showed:
+1. None of these builder prompts held the data model, and all three tasks broke the build on a number/string id mix-up
+   (task 1 in the rerun, tries 2 and 3). This is P1.1.
+2. The API contract has the wrong id types: `string`, while the project's order and voyage ids are integers. The
+   contract model gets routes, plan, criteria and file names, never the data model, and the example in
+   `llm/prompts/contract.md` is this very feature with `orderIds: string[]`: the reply repeats it. P1.1 alone does not
+   fix this: the builder would get the right types next to a contract that says "use exactly these fields".
+3. A frontend task is not shown what its files import (API client, types), so it guesses their shape.
+4. The fixer gets the first 2,500 characters of each changed file, not the lines around the error: for task 2 it
+   advised on a line it could not see.
+
+Proposed, not agreed yet:
+- P1.0, before P1.1: the contract step gets the data outline of the tables the plan touches, and the examples in
+  `contract.md` and `test_review.md` become neutral ones (not the contest repo's).
+- P1.1 also requires the signatures of the project files a frontend task's files import (finding 3).
+- P1.6 also gives the fixer the lines around each error (finding 4).

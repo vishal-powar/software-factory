@@ -1,5 +1,7 @@
 """Playbooks and guards (core/guards.py, standards/skills/agents/)."""
 
+import pytest
+
 
 def test_invented_text_is_removed_but_real_texts_stay(tmp_path):
     from core.guards import invented_texts
@@ -120,9 +122,10 @@ def test_ask_human_only_when_enabled_once_per_task(monkeypatch):
     info = {"failing_tests": ["a.test.js::x > test_ac_7_search"], "regressions": 0}
     assert build_loop._ask_human(sup, task, info, "AssertionError") is None and not asked     # off: never asks
     cfg["human_help"]["mode"] = "on_stuck"
-    assert build_loop._ask_human(sup, task, info, "AssertionError") == "use includes() not ==="
+    assert build_loop._ask_human(sup, task, info, "AssertionError: 1 != 2" + SOURCE) == "use includes() not ==="
     assert build_loop._ask_human(sup, task, info, "AssertionError") is None                  # once per task
     assert len(asked) == 1 and "counts as a human intervention" in asked[0]
+    assert "Key error: AssertionError: 1 != 2. " in asked[0]
 
 
 def test_plain_matchers_rewrites_jest_dom_when_not_installed():
@@ -275,3 +278,36 @@ def test_a_text_pattern_is_matched_not_contained():
     out, _ = plain_matchers(src, ["vitest"])
     assert out == ("expect((box).textContent).toMatch(/net (rev|cost)\\/day/i);\nexpect(box.textContent).toMatch(/\\d/);\n"
                    "expect((box).textContent).toContain('a/b');\nexpect(list).toContain(a / b / c);\n")
+
+
+SOURCE = ("\n\nWhat the failing tests do (make the code satisfy exactly this):\n--- test/a.test.ts ---\n"
+          '  it("shows an error", async () => {\n    expect(res.json()).toHaveProperty("error");\n    });')
+
+
+@pytest.mark.parametrize("feedback,shown", [
+    # rerun 309a asked "Key error:     });", the last line of the test's source
+    ("Failing tests:\n- test/a.test.ts::notes > returns an error for a bad note\n\nKey output lines:\n"
+     "AssertionError: expected 404 to be 200 // Object.is equality" + SOURCE,
+     "AssertionError: expected 404 to be 200 // Object.is equality"),
+    # final run: "Error: Transform failed with 1 error:" said nothing, the compiler had said where
+    ("Build errors:\n\n> api@1.0.0 typecheck C:\\x\n> tsc --noEmit\n\nsrc/a.ts(237,48): error TS1109: Expression expected.\n"
+     " ELIFECYCLE  Command failed with exit code 2.\n\nKey output lines:\nError: Transform failed with 1 error:",
+     "src/a.ts(237,48): error TS1109: Expression expected"),
+    ("Failing tests:\n- tests/test_a.py::test_error\n\nKey output lines:\n>       assert r.status_code == 200\n"
+     "E       assert 404 == 200\nFAILED tests/test_a.py::test_error - assert 404 == 200", "assert 404 == 200"),
+    ("These tests passed before and fail now (regressions):\ntest/a.test.ts::notes > shows an error\n\n"
+     "Key output lines:\nTypeError: x is not a function", "TypeError: x is not a function"),
+    ("A PERSON looked at this failure and says: fix the type error\n\nFailing tests:\n\nKey output lines:\n"
+     "Error: connect ECONNREFUSED", "Error: connect ECONNREFUSED"),
+    ("Your previous attempt changed no code (it made no edit). Reply with SHORT blocks.\n\nThe failure to fix is "
+     "still:\nKey output lines:\nAssertionError: expected 1 to be 2", "AssertionError: expected 1 to be 2"),
+    ("Your previous attempt changed no code (it made no edit). Reply with SHORT blocks.",
+     "Your previous attempt changed no code (it made no edit). Reply with SHORT blocks"),
+    # the gate keeps the end of a long compiler output: the line with the place can be gone
+    ("Build errors:\nring | X): SQL<unknown>', gave the following error.\n    Argument of type 'string[]' is not assignable to "
+     "parameter of type 'number'.\n ELIFECYCLE  Command failed", "Argument of type 'string[]' is not assignable to "
+     "parameter of type 'number'"),
+    ("Failing tests:\n- a::b", "-"), ("", "-"), (None, "-")])
+def test_the_question_shows_the_error_not_the_last_line(feedback, shown):
+    from tools.junit import key_error
+    assert key_error(feedback) == shown

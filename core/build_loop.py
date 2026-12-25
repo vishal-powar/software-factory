@@ -29,7 +29,7 @@ from core.settings import config, path_setting
 from tools import docker
 from tools import localrun
 from tools import git
-from tools.junit import failing_summary
+from tools.junit import failing_summary, key_error
 from tools.runner import StepResult, load_profile, run_step
 
 TEXT_SUFFIXES = {".py", ".md", ".txt", ".toml", ".yaml", ".yml", ".json", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".vue",
@@ -1485,7 +1485,7 @@ def _ask_human(sup, task: st.Task, info: dict, feedback: str | None) -> str | No
     fails = ", ".join(t.split(" > ")[-1] for t in (info.get("failing_tests") or [])[:3]) or "-"
     q = (f"Task {task.id} \"{task.title}\" keeps failing. Failing: {fails}"
          + (f"; {info.get('regressions')} existing test(s) broken" if info.get("regressions") else "")
-         + f". Key error: {(feedback or '').strip().splitlines()[-1][:160] if feedback else '-'}. "
+         + f". Key error: {key_error(feedback)}. "
            "A one-line hint for the builder? (Answering counts as a human intervention; leave it to let the "
            f"factory carry on in {int(cfg.get('wait_seconds', 180))} s.)")
     ans = questions.ask(sup.rd, sup.log, q, phase="build", timeout_s=int(cfg.get("wait_seconds", 180)))

@@ -277,7 +277,7 @@ optional lane, not the foundation.
 | P1.3 | Region edit checks itself each round: a no-op block or code outside blocks, a syntax/type error in the changed files (the stack's own check, changed files only), NEED capped to the room left and files outside the task given as outlines; each goes back to the model in the next round. Also continues a cut reply. | T (made-up repo, scripted replies); Q; R 309a tasks 2 and 3 | built behind `agents.builder.region_checks`, **off**: 0 of 3 done, but tasks 2 and 3 now compile (section 9) |
 | P1.4 | Plan checks without a model: one criterion in one task per part; a soft dependency when a task's criteria use an endpoint the contract gives to another task. Logged as guard lines. | T; Q | done, on by default (`core/sizing.py: one_task_each, soft_deps`): both 309a contradictions are found in its saved plan (section 9) |
 | P1.5 | The test judge gets the task's contract part; a test that contradicts it (e.g. approve without a plan where the contract says 409) is sent back. | T (mock judge reply); Q | done, on with `quality.test_review: ai`: a 409 the test runs into is found 4 of 4 times, no false alarm in 10 (section 9) |
-| P1.6 | The question to a person shows the assertion or error line, not the last output line. | T; Q | open |
+| P1.6 | The question to a person shows the assertion or error line, not the last output line. | T; Q | done (`tools/junit.py: key_error`; section 9) |
 | P1.7 | Most complete prompt first: among models that can take a call, the one that gets the fullest prompt goes first (builder and gateway); chain order breaks ties. Groq keeps the calls it can take whole, a bigger model gets the ones Groq could take only trimmed. | T; Q; F; then a Run | open |
 
 ### Phase 2: ideas from the team's AI-SDLC kit (in the plan and test steps)
@@ -417,7 +417,14 @@ tries), task 2 1.6x, task 3 2x.
 4. Not found: a state error the contract writes as 400 or 404 (48ae: "400 Plan not found or not generated"). When the
    earlier task fails, the later one is still built; its test can then fail for that reason alone (a notice says so).
 
+**What the P1.6 check showed (25 Dec, saved runs, no model):** all 4 questions asked so far showed a useless line
+(`});`, `Error: Transform failed with 1 error:`, `}`, `});`): the last line of the failure text is the test's source. The
+question now takes the first compile error with its place, else the first assertion, else any error. Of the 37 saved
+failures that hold an error, 35 now show it; the other 2 hold only a UI library's hint, not the error.
+
 Proposed, not agreed yet:
+- The gate keeps the LAST 1,200 characters of a compiler's output: in 17 of 29 saved build failures the start was cut
+  off, and with it the first error's file and line, which the builder needs for its retry. Keep the first errors instead.
 - A major review finding about a missing criterion also blocks on the last attempt (P1.3 checks, 1).
 - The data model also lists the tables the task's files import (3).
 - P1.6 also gives the fixer the lines around each error (finding 4).

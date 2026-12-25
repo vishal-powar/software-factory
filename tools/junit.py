@@ -5,6 +5,7 @@ compare individual tests before and after a change (that is how regressions are 
 """
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET  # noqa: S405 - local report files written by our own test runs
 from pathlib import Path
 
@@ -66,3 +67,19 @@ def failing_summary(tests: dict[str, bool], output: str, limit: int = 1500) -> s
     text = ("Failing tests:\n" + "\n".join(f"- {t}" for t in failing[:20]) + "\n\n" if failing else "")
     text += "Key output lines:\n" + "\n".join(keep[-40:])
     return text[-limit:]
+
+
+_NOT_AN_ERROR = re.compile(r"\s*(?:$|>|(?:- )?\S+::|A PERSON looked|THE EXISTING TESTS WIN)|.*(?:ELIFECYCLE|gave the following error|:\s*$)")
+_ERRORS = [re.compile(p) for p in (
+    r"(?i)(?:\(\d+,\d+\)|:\d+).*\berror\b",                       # a compiler or linter, with the place
+    r"AssertionError|^E\s+assert|\bexpected\b.+\b(?:to|but)\b",
+    r"\w*(?:Error|Exception)\b|\berror\b|is not assignable|does not exist")]
+
+
+def key_error(feedback: str | None) -> str:
+    """The one line of a retry's failure text that tells a person what is wrong: the first compile error with its place,
+    else the first assertion, else any error, else what the text starts with ("-" when there is nothing)."""
+    text = (feedback or "").split("What the failing tests do", 1)[0]      # test source follows: not output
+    lines = [ln for ln in text.splitlines() if not _NOT_AN_ERROR.match(ln)]
+    line = next((ln for rx in _ERRORS for ln in lines if rx.search(ln)), lines[0] if lines else "-")
+    return re.sub(r"^E\s+", "", line.strip()).rstrip(".")[:200]

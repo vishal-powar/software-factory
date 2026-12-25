@@ -98,6 +98,37 @@ def trim(text: str, limit: int = 4000) -> str:
     return text if len(text) <= limit else "...(trimmed)...\n" + text[-limit:]
 
 
+# a file with a line number (a.ts(12,3), a.py:3:1, A.java:[12,5], File "a.py", line 3), or the word error
+_ERROR_LINE = re.compile(r"""\berror\b|[\w)\]]\.\w+(?:\(|:\[?)\d+|File ".+", line \d+""", re.I)
+
+
+def first_errors(text: str, limit: int) -> str:
+    """A compiler's or linter's output from its first error on, cut at `limit`. The end can hold no place at all: one
+    long type message filled it in 17 of 29 saved build failures. Very long lines keep their start and end, and
+    each error keeps only as many of its detail lines as lets the most errors in: every place counts."""
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    lines = text.splitlines()
+    at = next((i for i, ln in enumerate(lines) if _ERROR_LINE.search(ln)
+               and not re.search(r"\bwarning\b", ln, re.I)), None)
+    if at is None:
+        return trim(text, limit)
+    while at and lines[at][:1].isspace():               # eslint names the file above its errors
+        at -= 1
+    lines = [ln if len(ln) <= 320 else f"{ln[:200]} ... {ln[-110:]}" for ln in lines[at:]]
+    kept = ""
+    for most in (len(lines), 8, 4, 2):                  # detail lines per error
+        n, rows = 0, []
+        for ln in lines:
+            n = n + 1 if ln[:1].isspace() and not re.match(r"\s+\d+:\d+", ln) else 0      # eslint indents its errors
+            rows += [ln] if n <= most else []
+        kept = "\n".join(rows)
+        if len(kept) <= limit:
+            return kept
+    return kept[:limit].rsplit("\n", 1)[0] + "\n...(more errors cut)..."
+
+
 def run_step(part_dir: Path, profile: dict, step: str, files: list[str] | None = None) -> StepResult:
     part_dir = Path(part_dir)
     try:
@@ -124,7 +155,8 @@ def run_step(part_dir: Path, profile: dict, step: str, files: list[str] | None =
     except OSError as e:
         return StepResult(ok=False, output=f"could not run {step}: {e}", ran=False)
     out = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out)    # strip any colour codes left
-    res = StepResult(ok=code == 0, output=trim(out), seconds=round(time.monotonic() - t0, 1))
+    res = StepResult(ok=code == 0, output=first_errors(out, 20_000) if step in ("lint", "build", "typecheck") else trim(out),
+                     seconds=round(time.monotonic() - t0, 1))
     if step.startswith("test") and profile.get("results") == "exit":
         # this project's test tool gives no per-test report: the whole suite counts as one test
         res.tests = {"(whole test suite)": code == 0}

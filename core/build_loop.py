@@ -30,7 +30,7 @@ from tools import docker
 from tools import localrun
 from tools import git
 from tools.junit import failing_summary, key_error
-from tools.runner import StepResult, load_profile, run_step
+from tools.runner import StepResult, first_errors, load_profile, run_step
 
 TEXT_SUFFIXES = {".py", ".md", ".txt", ".toml", ".yaml", ".yml", ".json", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".vue",
                  ".html", ".css", ".scss", ".example"}
@@ -422,9 +422,9 @@ def _gate(sup, role: str, pdir: Path, prof: dict, updatable: tuple[str, ...] = (
             "failing_all": failing[:200]}
     feedback = ""
     if not lint.ok:
-        feedback += "Lint errors:\n" + lint.output[-1200:] + "\n\n"
+        feedback += "Lint errors:\n" + first_errors(lint.output, 1200) + "\n\n"
     if not build.ok:
-        feedback += "Build errors:\n" + build.output[-1200:] + "\n\n"
+        feedback += "Build errors:\n" + first_errors(build.output, 1200) + "\n\n"
     if regressions:
         feedback += "These tests passed before and fail now (regressions):\n" + "\n".join(
             t + ("   <- in a file you may update: if it checks the OLD behaviour the change replaced, update this "

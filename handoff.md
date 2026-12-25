@@ -422,9 +422,15 @@ tries), task 2 1.6x, task 3 2x.
 question now takes the first compile error with its place, else the first assertion, else any error. Of the 37 saved
 failures that hold an error, 35 now show it; the other 2 hold only a UI library's hint, not the error.
 
+**A compiler's first errors reach the retry (25 Dec, on by default, `tools/runner.py: first_errors`):** the gate kept the
+LAST 1,200 characters of lint and build output, and in 17 of 29 saved build failures the start was cut off, with the
+first error's file and line. It now starts at the first error and shortens the details under each error until the places
+fit. Real `tsc` on four typical errors in the 309a workspace (5.7K characters): the old text held 0 of 4 places, the new
+one 4 of 4, and 2 of 4 within the 900 characters a small model's prompt always gets. The steps' own output keeps 20,000
+characters instead of 4,000, so the region edit's checks and the "only lines we added" lint filter see more errors too.
+Not checked: whether a build succeeds more often (needs a run). Test and install output is still cut from the end.
+
 Proposed, not agreed yet:
-- The gate keeps the LAST 1,200 characters of a compiler's output: in 17 of 29 saved build failures the start was cut
-  off, and with it the first error's file and line, which the builder needs for its retry. Keep the first errors instead.
 - A major review finding about a missing criterion also blocks on the last attempt (P1.3 checks, 1).
 - The data model also lists the tables the task's files import (3).
 - P1.6 also gives the fixer the lines around each error (finding 4).
